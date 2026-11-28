@@ -163,7 +163,13 @@ std::optional<std::vector<storage::details::index_key_element>> resolve_sort_key
 std::optional<relation::scan_direction> find_scan_direction(
         relation::scan const& scan,
         relation::intermediate::limit const& expr) {
-    auto sort_keys = resolve_sort_keys(scan, expr);
+    return find_scan_direction(scan, expr.sort_keys());
+}
+
+std::optional<relation::scan_direction> find_scan_direction(
+        relation::scan const& scan,
+        ::takatori::util::sequence_view<relation::details::sort_key_element const> sort_keys_on_stream) {
+    auto sort_keys = resolve_sort_keys(scan, sort_keys_on_stream);
     if (!sort_keys) {
         return {};
     }

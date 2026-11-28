@@ -31,8 +31,13 @@ struct row_prefix_requirement {
 
 /**
  * @brief returns the row prefix requirement of the given operator.
- * @details This returns the requirement only for `limit` operators which have sort keys,
- *      no group keys, and no effective start position (other than immediate `0`).
+ * @details This returns the requirement for the following operators:
+ *
+ *      - `limit` which has sort keys, no group keys, and no effective start position (other than immediate `0`).
+ *      - `aggregate` which has no group keys and exactly one aggregate function with the MIN/MAX optimization
+ *        hint (see binding::aggregate_function_info::early_stop_order()).
+ *        Its row count is `1`.
+ *
  * @param expr the target operator
  * @return the requirement
  * @return empty if the operator does not have such the requirement

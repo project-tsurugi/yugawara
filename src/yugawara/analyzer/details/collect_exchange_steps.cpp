@@ -44,6 +44,7 @@
 #include "row_slice_utils.h"
 #include "path_capability.h"
 #include "ordered_relation.h"
+#include "row_prefix_requirement.h"
 
 namespace yugawara::analyzer::details {
 
@@ -161,6 +162,10 @@ public:
     void operator()(relation::intermediate::aggregate& expr) {
         shrink_duplicated_variables(expr.group_keys());
 
+        if (auto iter = ordered_aggregates_.find(std::addressof(expr)); iter != ordered_aggregates_.end()) {
+            insert_ordered_forward(expr.input(), iter->second);
+        }
+
         if (!options_.runtime_features().contains(runtime_feature::aggregate_exchange)) {
             process_aggregate_group(expr);
             return;
@@ -263,6 +268,7 @@ private:
     std::vector<std::unique_ptr<relation::expression>> added_;
     ::tsl::hopscotch_map<relation::intermediate::limit const*, plan::forward::ordering_type> ordered_limits_ {};
     ::tsl::hopscotch_set<relation::intermediate::limit const*> redundant_limits_ {};
+    ::tsl::hopscotch_map<relation::intermediate::aggregate const*, std::size_t> ordered_aggregates_ {};
     ::tsl::hopscotch_set<extension::relation::fence const*> redundant_fences_ {};
 
     template<class T>
@@ -608,6 +614,10 @@ private:
             case relation::intermediate::escape::tag:
                 // NOTE: keep escape until stream_variable_rewriter was finished, to distinguish the same rooted variables
                 return;
+            case relation::intermediate::aggregate::tag:
+                decide_aggregate(unsafe_downcast<relation::intermediate::aggregate>(expr));
+                targets_.emplace_back(std::addressof(expr));
+                return;
             case relation::emit::tag:
                 decide_emit(unsafe_downcast<relation::emit>(expr));
                 // NOTE: emit only controls `preserve_output` of the upstream limits, and is never rewritten itself
@@ -871,6 +881,64 @@ private:
     }
 
     /**
+     * @brief decides whether or not a forward exchange with the row count is placed before the given aggregate.
+     * @details If the aggregate only depends on the leading rows of its input in a specific order
+     *      (see find_row_prefix_requirement()), and its input rows are already in the order,
+     *      the forward exchange stops the input after the leading rows, as same as the limit in decide_limit().
+     *      The forward exchange is not placed if the input already has at most that number of rows,
+     *      that is, the source scan has the row count and the path never increases the rows.
+     *      This only considers the path which directly reaches the source scan,
+     *      that is, the path never contains any limits.
+     *      If the forward exchange is placed, the aggregate is registered into ordered_aggregates_.
+     * @param expr the target aggregate
+     */
+    void decide_aggregate(relation::intermediate::aggregate& expr) {
+        if (!options_.runtime_features().contains(runtime_feature::ordered_forward)) {
+            return;
+        }
+        auto requirement = find_row_prefix_requirement(expr);
+        if (!requirement || !requirement->count) {
+            return;
+        }
+        auto path = find_ordered_source(expr.input(), capability_options_);
+        // NOTE: the scan direction is available only if it provides the rows in the order of the requirement
+        if (!path.end || path.end->kind() != relation::scan::tag) {
+            return;
+        }
+        auto&& scan = unsafe_downcast<relation::scan>(*path.end);
+        if (!scan.direction() || find_scan_direction(scan, requirement->sort_keys) != scan.direction()) {
+            return;
+        }
+        if (has_at_most_rows(scan, path.capabilities, *requirement->count)) {
+            return;
+        }
+        ordered_aggregates_.emplace(std::addressof(expr), *requirement->count);
+    }
+
+    /**
+     * @brief returns whether or not the rows from the given scan through the path are always at most the given count.
+     * @param scan the source scan
+     * @param capabilities the capabilities of the path from the scan
+     * @param count the row count
+     * @return true if the rows are always at most the count
+     * @return false otherwise
+     */
+    [[nodiscard]] bool has_at_most_rows(
+            relation::scan const& scan,
+            path_capability_set const& capabilities,
+            std::size_t count) const {
+        if (!capabilities.contains(path_capability::at_most_one)) {
+            return false;
+        }
+        auto&& slice = scan.row_slice();
+        if (has_start(slice)) {
+            return false;
+        }
+        auto scan_count = slice.count().immediate_if();
+        return scan_count && *scan_count <= count;
+    }
+
+    /**
      * @brief decides whether or not the given emit depends on the row order of the upstream limit.
      * @details If the emit requires to preserve the order of its input rows, the nearest upstream limit which
      *      becomes a forward exchange with ordering must preserve the order of its output rows.
@@ -1037,6 +1105,23 @@ private:
         migrate(expr.output(), take.output());
 
         source_.erase(expr);
+    }
+
+    void insert_ordered_forward(relation::expression::input_port_type& input, std::size_t count) {
+        /*
+         * .. - aggregate_relation - ..
+         * =>
+         * .. - offer - [forward{limit=N, ordering=respect_input}] - take_flat - aggregate_relation - ..
+         */
+        auto&& exchange = destination_.emplace<plan::forward>(
+                plan::forward::row_slice_type { {}, count },
+                plan::forward::ordering_type { plan::forward_ordering::respect_input });
+        auto&& offer = add_offer(exchange);
+        auto&& take = add<relation::step::take_flat>(
+                to_descriptor(exchange),
+                empty<relation::step::take_flat::column>());
+        migrate(input, offer.input());
+        take.output() >> input;
     }
 
     void process_limit_group(relation::intermediate::limit& expr) {

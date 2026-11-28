@@ -151,6 +151,20 @@ struct ordered_path {
         ::takatori::relation::intermediate::limit const& expr);
 
 /**
+ * @brief returns the direction to read the index of the given `scan`, which provides the rows in the order of the
+ *      given sort keys.
+ * @details This is same as find_scan_direction(::takatori::relation::scan const&, ::takatori::relation::intermediate::limit const&),
+ *      except that the sort keys are given directly.
+ * @param scan the source `scan` operator
+ * @param sort_keys the sort keys, as the stream variables in the downstream of the `scan`
+ * @return the direction to read the index, which provides the rows in the order of the sort keys
+ * @return empty if the `scan` cannot provide the rows in the order
+ */
+[[nodiscard]] std::optional<::takatori::relation::scan_direction> find_scan_direction(
+        ::takatori::relation::scan const& scan,
+        ::takatori::util::sequence_view<::takatori::relation::details::sort_key_element const> sort_keys);
+
+/**
  * @brief returns the direction to read the given index, which provides the rows in the requested order.
  * @details The index provides the rows in the order of its keys, or in the reversed order if it is read backward.
  *      The requested order is satisfied if the sort keys, except the fixed columns,

@@ -38,6 +38,7 @@
 #include <yugawara/type/repository.h>
 #include <yugawara/storage/configurable_provider.h>
 #include <yugawara/aggregate/configurable_provider.h>
+#include <yugawara/binding/aggregate_function_info.h>
 
 #include <yugawara/testing/utils.h>
 
@@ -139,6 +140,77 @@ protected:
         r0.output() >> r1.input();
         r1.output() >> r2.input();
         return { r0, r1, r2 };
+    }
+
+    struct extremum_aggregate_graph {
+        relation::graph_type& graph;
+        relation::scan& scan;
+    };
+
+    relation::graph_type extremum_graph {};
+
+    /*
+     * scan:r0{I2, direction=D, limit=L} - aggregate_relation:r1{MIN(c0) [extremum=minimum]} - emit:r2
+     */
+    extremum_aggregate_graph build_extremum_aggregate(
+            std::optional<scan_direction> direction,
+            relation::scan::row_slice_type row_slice) {
+        auto decl = std::make_shared<aggregate::declaration>(aggregate::declaration {
+                aggregate::declaration::minimum_builtin_function_id + 1,
+                "min",
+                t::int4 {},
+                {
+                        t::int4 {},
+                },
+                true,
+        });
+        auto function = binding::wrap(std::make_shared<binding::aggregate_function_info>(
+                std::move(decl),
+                binding::aggregate_function_info::well_known_kind::min,
+                ::takatori::relation::sort_direction::ascendant));
+        auto c0 = bindings.stream_variable("c0");
+        auto c1 = bindings.stream_variable("c1");
+        auto c2 = bindings.stream_variable("c2");
+        auto& r0 = extremum_graph.insert(relation::scan {
+                bindings(*i2),
+                {
+                        { t0c0, c0 },
+                        { t0c1, c1 },
+                },
+                {},
+                {},
+                direction,
+                std::move(row_slice),
+        });
+        auto& r1 = extremum_graph.insert(relation::intermediate::aggregate {
+                {},
+                {
+                        { std::move(function), c0, c2 },
+                },
+        });
+        auto& r2 = extremum_graph.insert(relation::emit {
+                c2,
+        });
+        r0.output() >> r1.input();
+        r1.output() >> r2.input();
+        return { extremum_graph, r0 };
+    }
+
+    template<class T>
+    static T& find_single(relation::graph_type& graph) {
+        T* result = nullptr;
+        for (auto&& expr : graph) {
+            if (expr.kind() == T::tag) {
+                if (result != nullptr) {
+                    throw std::domain_error("multiple operators");
+                }
+                result = &::takatori::util::unsafe_downcast<T>(expr);
+            }
+        }
+        if (result == nullptr) {
+            throw std::domain_error("missing operator");
+        }
+        return *result;
     }
 
     struct chained_limit_graph {
@@ -3536,6 +3608,75 @@ TEST_F(collect_exchange_steps_test, intersection_distinct) {
     EXPECT_EQ(e1.group_keys()[0], cr0);
     EXPECT_EQ(e1.group_keys()[1], cr1);
     EXPECT_EQ(e1.row_slice(), (relation::details::row_slice { {}, 1 }));
+}
+
+
+TEST_F(collect_exchange_steps_test, aggregate_extremum_ordered_forward) {
+    auto g = build_extremum_aggregate(scan_direction::forward, {});
+
+    details::step_plan_builder_options options;
+    plan::graph_type p;
+
+    /*
+     * scan:r0 - offer:r3 - [forward{limit=1, ordering=respect_input}] - take_flat:r4 - offer:r5 - [aggregate] - ..
+     */
+    details::collect_exchange_steps(g.graph, p, options);
+    auto&& r3 = next<offer>(g.scan.output());
+    auto&& e0 = resolve<plan::forward>(r3.destination());
+    EXPECT_EQ(e0.row_slice(), (relation::details::row_slice { {}, 1 }));
+    EXPECT_EQ(e0.ordering(), plan::forward::ordering_type { forward_ordering::respect_input });
+
+    auto&& r4 = find_single<relation::step::take_flat>(g.graph);
+    EXPECT_EQ(r4.source(), r3.destination());
+    auto&& r5 = next<offer>(r4.output());
+    resolve<plan::aggregate>(r5.destination());
+    EXPECT_EQ(p.size(), 2);
+}
+
+TEST_F(collect_exchange_steps_test, aggregate_extremum_without_direction) {
+    auto g = build_extremum_aggregate({}, {});
+
+    details::step_plan_builder_options options;
+    plan::graph_type p;
+
+    /*
+     * scan:r0 - offer:r3 - [aggregate] - ..
+     */
+    details::collect_exchange_steps(g.graph, p, options);
+    auto&& r3 = next<offer>(g.scan.output());
+    resolve<plan::aggregate>(r3.destination());
+    EXPECT_EQ(p.size(), 1);
+}
+
+TEST_F(collect_exchange_steps_test, aggregate_extremum_scan_limited) {
+    auto g = build_extremum_aggregate(scan_direction::forward, relation::scan::row_slice_type { {}, 1 });
+
+    details::step_plan_builder_options options;
+    plan::graph_type p;
+
+    /*
+     * scan:r0{limit=1} - offer:r3 - [aggregate] - ..
+     */
+    details::collect_exchange_steps(g.graph, p, options);
+    auto&& r3 = next<offer>(g.scan.output());
+    resolve<plan::aggregate>(r3.destination());
+    EXPECT_EQ(p.size(), 1);
+}
+
+TEST_F(collect_exchange_steps_test, aggregate_extremum_ordered_forward_disabled) {
+    auto g = build_extremum_aggregate(scan_direction::forward, {});
+
+    details::step_plan_builder_options options;
+    options.runtime_features().erase(runtime_feature::ordered_forward);
+    plan::graph_type p;
+
+    /*
+     * scan:r0 - offer:r3 - [aggregate] - ..
+     */
+    details::collect_exchange_steps(g.graph, p, options);
+    auto&& r3 = next<offer>(g.scan.output());
+    resolve<plan::aggregate>(r3.destination());
+    EXPECT_EQ(p.size(), 1);
 }
 
 } // namespace yugawara::analyzer::details
