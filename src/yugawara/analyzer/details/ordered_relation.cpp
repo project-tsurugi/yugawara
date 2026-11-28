@@ -50,15 +50,6 @@ optional_ptr<relation::expression> find_downstream(relation::expression::output_
     return {};
 }
 
-optional_ptr<storage::column const> find_source_column(relation::scan const& scan, descriptor::variable const& variable) {
-    for (auto&& column : scan.columns()) {
-        if (column.destination() == variable) {
-            return binding::extract_if<storage::column>(column.source());
-        }
-    }
-    return {};
-}
-
 std::vector<column_ref> collect_fixed_columns(relation::scan const& scan) {
     std::vector<column_ref> results {};
     auto&& lower = scan.lower().keys();
@@ -137,6 +128,15 @@ ordered_path find_ordered_destination(relation::intermediate::limit& expr, path_
 
 ordered_path find_ordered_destination(relation::scan& expr, path_capability_options const& options) {
     return find_ordered_destination(expr.output(), options);
+}
+
+optional_ptr<storage::column const> find_source_column(relation::scan const& scan, descriptor::variable const& variable) {
+    for (auto&& column : scan.columns()) {
+        if (column.destination() == variable) {
+            return binding::extract_if<storage::column>(column.source());
+        }
+    }
+    return {};
 }
 
 std::optional<std::vector<storage::details::index_key_element>> resolve_sort_keys(

@@ -13,6 +13,7 @@
 #include "details/flow_volume_info.h"
 #include "details/rewrite_join.h"
 #include "details/collect_join_keys.h"
+#include "details/annotate_extremum_aggregates.h"
 #include "details/rewrite_scan.h"
 #include "details/collect_local_variables.h"
 #include "details/decompose_prefix_match.h"
@@ -106,6 +107,7 @@ void intermediate_plan_optimizer::operator()(::takatori::relation::graph_type& g
             graph,
             flow_volume,
             compute_join_keys_features(options_.runtime_features()));
+    details::annotate_extremum_aggregates(graph, capability_options);
     details::rewrite_scan(
             graph,
             options_.index_estimator(),

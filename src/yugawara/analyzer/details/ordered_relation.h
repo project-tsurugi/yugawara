@@ -99,6 +99,17 @@ struct ordered_path {
         path_capability_options const& options);
 
 /**
+ * @brief returns the table column which the given `scan` reads into the given variable.
+ * @param scan the source `scan` operator
+ * @param variable the stream variable defined by the `scan`
+ * @return the table column
+ * @return empty if the variable is not defined by the `scan`
+ */
+[[nodiscard]] ::takatori::util::optional_ptr<storage::column const> find_source_column(
+        ::takatori::relation::scan const& scan,
+        ::takatori::descriptor::variable const& variable);
+
+/**
  * @brief returns the sort keys of the given `limit`, as the columns of the given `scan`.
  * @param scan the source `scan` operator
  * @param expr the `limit` operator which requests the row order
