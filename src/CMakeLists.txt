@@ -145,6 +145,7 @@ add_library(yugawara
     yugawara/analyzer/details/ordered_relation.cpp
     yugawara/analyzer/details/absorb_limits.cpp
     yugawara/analyzer/details/annotate_extremum_aggregates.cpp
+    yugawara/analyzer/details/row_prefix_requirement.cpp
     yugawara/analyzer/details/simplify_predicate.cpp
     yugawara/analyzer/details/remove_redundant_conditions.cpp
     yugawara/analyzer/details/index_estimator_result.cpp

@@ -122,6 +122,18 @@ struct ordered_path {
         ::takatori::relation::intermediate::limit const& expr);
 
 /**
+ * @brief returns the given sort keys, as the columns of the given `scan`.
+ * @param scan the source `scan` operator
+ * @param sort_keys the sort keys, as the stream variables in the downstream of the `scan`
+ * @return the sort keys as the columns of the `scan`
+ * @return empty if any sort keys do not refer the columns of the `scan`
+ * @see find_ordered_source()
+ */
+[[nodiscard]] std::optional<std::vector<storage::details::index_key_element>> resolve_sort_keys(
+        ::takatori::relation::scan const& scan,
+        ::takatori::util::sequence_view<::takatori::relation::details::sort_key_element const> sort_keys);
+
+/**
  * @brief returns the direction to read the index of the given `scan`, which provides the rows in the order of the
  *      sort keys of the given `limit`.
  * @details The sort keys must refer the columns of the `scan`, and the leading keys of the `scan` range

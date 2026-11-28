@@ -142,9 +142,15 @@ optional_ptr<storage::column const> find_source_column(relation::scan const& sca
 std::optional<std::vector<storage::details::index_key_element>> resolve_sort_keys(
         relation::scan const& scan,
         relation::intermediate::limit const& expr) {
+    return resolve_sort_keys(scan, expr.sort_keys());
+}
+
+std::optional<std::vector<storage::details::index_key_element>> resolve_sort_keys(
+        relation::scan const& scan,
+        ::takatori::util::sequence_view<relation::details::sort_key_element const> sort_keys) {
     std::vector<storage::details::index_key_element> results {};
-    results.reserve(expr.sort_keys().size());
-    for (auto&& key : expr.sort_keys()) {
+    results.reserve(sort_keys.size());
+    for (auto&& key : sort_keys) {
         auto column = find_source_column(scan, key.variable());
         if (!column) {
             return {};

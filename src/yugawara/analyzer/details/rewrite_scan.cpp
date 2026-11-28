@@ -32,6 +32,7 @@
 #include "index_candidate.h"
 #include "ordered_relation.h"
 #include "rewrite_criteria.h"
+#include "row_prefix_requirement.h"
 #include "scan_key_collector.h"
 #include "remove_orphaned_elements.h"
 
@@ -162,30 +163,18 @@ struct order_request {
     if (!destination || destination->kind() != relation::intermediate::limit::tag) {
         return {};
     }
-    auto&& limit = unsafe_downcast<relation::intermediate::limit>(*destination);
-    if (limit.sort_keys().empty() || !limit.group_keys().empty()) {
+    auto requirement = find_row_prefix_requirement(*destination);
+    if (!requirement) {
         return {};
     }
-    auto&& slice = limit.row_slice();
-    // FIXME: currently we do not consider the limit with the effective start position (other than immediate `0`)
-    if (auto&& start = slice.start(); !start.is_absent()) {
-        if (auto position = start.immediate_if(); !position || *position != 0) {
-            return {};
-        }
-    }
-    auto sort_keys = resolve_sort_keys(expr, limit);
+    auto sort_keys = resolve_sort_keys(expr, requirement->sort_keys);
     if (!sort_keys) {
         return {};
     }
-    std::optional<std::size_t> count {};
-    // NOTE: the limit with the variable count may not stop early (it can be NULL)
-    if (auto value = slice.count().immediate_if()) {
-        count.emplace(*value);
-    }
     return order_request {
             std::move(*sort_keys),
-            !slice.count().is_absent(),
-            count,
+            requirement->counted,
+            requirement->count,
             std::move(filters),
             path.capabilities,
     };
