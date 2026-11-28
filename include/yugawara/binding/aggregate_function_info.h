@@ -43,13 +43,34 @@ public:
     };
 
     /**
+     * @brief represents the optimization hint that the function call is a candidate of the MIN/MAX optimization.
+     * @details The hint tells that the function call has exactly one argument, and its result is the value of
+     *      the argument in the first input row, where the input rows are ordered by the argument
+     *      (ascending for `minimum`, descending for `maximum`), or `NULL` if there are no input rows.
+     *      Note that, nulls are treated as the smallest values in the order.
+     *
+     *      The optimizer may use this hint to read only the first row of an ordered input.
+     *      This hint is never observable from outside of the optimizer: it is ignored in the comparison of
+     *      aggregate_function_info, and it never appears in the serialized plans.
+     */
+    enum class extremum_kind {
+        /// @brief the result is the argument of the first input row in ascending order.
+        minimum,
+
+        /// @brief the result is the argument of the first input row in descending order.
+        maximum,
+    };
+
+    /**
      * @brief creates a new instance.
      * @param declaration the function declaration
      * @param well_known the kind of the well-known function, or empty if it is not well-known
+     * @param extremum the optimization hint of the MIN/MAX optimization, or empty if it is not a candidate
      */
     explicit aggregate_function_info(
             declaration_pointer declaration,
-            std::optional<well_known_kind> well_known = {}) noexcept;
+            std::optional<well_known_kind> well_known = {},
+            std::optional<extremum_kind> extremum = {}) noexcept;
 
     ~aggregate_function_info() override = default;
     aggregate_function_info(aggregate_function_info const& other) = delete;
@@ -92,8 +113,16 @@ public:
     [[nodiscard]] std::optional<well_known_kind> well_known() const noexcept;
 
     /**
+     * @brief returns the optimization hint of the MIN/MAX optimization.
+     * @return the hint
+     * @return empty if the function call is not a candidate of the optimization
+     * @see extremum_kind
+     */
+    [[nodiscard]] std::optional<extremum_kind> extremum() const noexcept;
+
+    /**
      * @brief returns whether or not the two functions are equivalent.
-     * @details This only compares the function declarations (see well_known()).
+     * @details This only compares the function declarations (see well_known() and extremum()).
      * @param a the first function
      * @param b the second function
      * @return true if a == b
@@ -143,6 +172,7 @@ protected:
 private:
     declaration_pointer declaration_;
     std::optional<well_known_kind> well_known_;
+    std::optional<extremum_kind> extremum_;
 };
 
 /**
@@ -167,6 +197,31 @@ private:
  * @return the output
  */
 inline std::ostream& operator<<(std::ostream& out, aggregate_function_info::well_known_kind value) {
+    return out << to_string_view(value);
+}
+
+/**
+ * @brief returns string representation of the value.
+ * @param value the target value
+ * @return the corresponded string representation
+ */
+[[nodiscard]] constexpr std::string_view to_string_view(aggregate_function_info::extremum_kind value) noexcept {
+    using namespace std::string_view_literals;
+    using kind = aggregate_function_info::extremum_kind;
+    switch (value) {
+        case kind::minimum: return "minimum"sv;
+        case kind::maximum: return "maximum"sv;
+    }
+    std::abort();
+}
+
+/**
+ * @brief appends string representation of the given value.
+ * @param out the target output
+ * @param value the target value
+ * @return the output
+ */
+inline std::ostream& operator<<(std::ostream& out, aggregate_function_info::extremum_kind value) {
     return out << to_string_view(value);
 }
 

@@ -13,6 +13,7 @@ class aggregate_function_info_test : public ::testing::Test {};
 namespace t = ::takatori::type;
 
 using well_known_kind = aggregate_function_info::well_known_kind;
+using extremum_kind = aggregate_function_info::extremum_kind;
 
 static std::shared_ptr<aggregate::declaration const> max_declaration() {
     return std::make_shared<aggregate::declaration>(aggregate::declaration {
@@ -44,6 +45,26 @@ TEST_F(aggregate_function_info_test, well_known_is_not_compared) {
     EXPECT_EQ(plain, marked);
     EXPECT_EQ(std::hash<::takatori::descriptor::aggregate_function> {}(plain),
             std::hash<::takatori::descriptor::aggregate_function> {}(marked));
+}
+
+TEST_F(aggregate_function_info_test, extremum) {
+    auto decl = max_declaration();
+    aggregate_function_info plain { decl, well_known_kind::max };
+    aggregate_function_info hinted { decl, well_known_kind::max, extremum_kind::maximum };
+
+    EXPECT_FALSE(plain.extremum());
+    EXPECT_EQ(hinted.extremum(), extremum_kind::maximum);
+    EXPECT_EQ(hinted.well_known(), well_known_kind::max);
+}
+
+TEST_F(aggregate_function_info_test, extremum_is_not_compared) {
+    auto decl = max_declaration();
+    auto plain = wrap(std::make_shared<aggregate_function_info>(decl, well_known_kind::max));
+    auto hinted = wrap(std::make_shared<aggregate_function_info>(decl, well_known_kind::max, extremum_kind::maximum));
+
+    EXPECT_EQ(plain, hinted);
+    EXPECT_EQ(std::hash<::takatori::descriptor::aggregate_function> {}(plain),
+            std::hash<::takatori::descriptor::aggregate_function> {}(hinted));
 }
 
 } // namespace yugawara::binding

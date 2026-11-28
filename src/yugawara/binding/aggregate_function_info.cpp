@@ -8,9 +8,11 @@ namespace yugawara::binding {
 
 aggregate_function_info::aggregate_function_info(
         declaration_pointer declaration,
-        std::optional<well_known_kind> well_known) noexcept :
+        std::optional<well_known_kind> well_known,
+        std::optional<extremum_kind> extremum) noexcept :
     declaration_ { std::move(declaration) },
-    well_known_ { well_known }
+    well_known_ { well_known },
+    extremum_ { extremum }
 {}
 
 std::size_t aggregate_function_info::class_id() const noexcept {
@@ -34,6 +36,10 @@ std::optional<aggregate_function_info::well_known_kind> aggregate_function_info:
     return well_known_;
 }
 
+std::optional<aggregate_function_info::extremum_kind> aggregate_function_info::extremum() const noexcept {
+    return extremum_;
+}
+
 bool operator==(aggregate_function_info const& a, aggregate_function_info const& b) noexcept {
     return a.declaration().definition_id() == b.declaration().definition_id();
 }
@@ -46,6 +52,9 @@ std::ostream& operator<<(std::ostream& out, aggregate_function_info const& value
     out << value.declaration();
     if (auto well_known = value.well_known()) {
         out << " [well_known=" << *well_known << "]";
+    }
+    if (auto extremum = value.extremum()) {
+        out << " [extremum=" << *extremum << "]";
     }
     return out;
 }
