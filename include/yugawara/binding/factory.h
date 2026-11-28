@@ -26,6 +26,7 @@
 #include <yugawara/storage/index.h>
 #include <yugawara/storage/column.h>
 
+#include <yugawara/binding/aggregate_function_info.h>
 #include <yugawara/binding/external_relation_info.h>
 
 namespace yugawara::binding {
@@ -173,6 +174,13 @@ public:
     [[nodiscard]] ::takatori::descriptor::aggregate_function aggregate_function(std::shared_ptr<aggregate::declaration const> declaration);
 
     /**
+     * @brief creates a new aggregate function descriptor from the given information.
+     * @param info the aggregate function information, which may have additional properties
+     *      (e.g. aggregate_function_info::well_known())
+     */
+    [[nodiscard]] ::takatori::descriptor::aggregate_function aggregate_function(std::shared_ptr<aggregate_function_info> info);
+
+    /**
      * @brief creates a new aggregate function descriptor.
      * @param declaration the original declaration
      * @attention this may take a copy of argument
@@ -240,6 +248,9 @@ public:
 
     /// @copydoc aggregate_function(aggregate::declaration&&)
     [[nodiscard]] ::takatori::descriptor::aggregate_function operator()(aggregate::declaration&& declaration);
+
+    /// @copydoc aggregate_function(std::shared_ptr<aggregate_function_info>)
+    [[nodiscard]] ::takatori::descriptor::aggregate_function operator()(std::shared_ptr<aggregate_function_info> info);
 
     /// @copydoc schema(::takatori::util::maybe_shared_ptr<schema::declaration const>)
     [[nodiscard]] ::takatori::descriptor::schema operator()(::takatori::util::maybe_shared_ptr<schema::declaration const> declaration);

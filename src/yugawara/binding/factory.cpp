@@ -113,6 +113,10 @@ takatori::descriptor::variable factory::frame_variable(takatori::descriptor::var
     return wrap(std::make_shared<aggregate_function_info>(std::move(declaration)));
 }
 
+::takatori::descriptor::aggregate_function factory::aggregate_function(std::shared_ptr<aggregate_function_info> info) {
+    return wrap(std::move(info));
+}
+
 ::takatori::descriptor::aggregate_function factory::aggregate_function(aggregate::declaration&& declaration) {
     return aggregate_function(std::make_shared<aggregate::declaration>(std::move(declaration)));
 }
@@ -180,6 +184,10 @@ takatori::descriptor::variable factory::frame_variable(takatori::descriptor::var
 
 ::takatori::descriptor::aggregate_function factory::operator()(aggregate::declaration&& declaration) {
     return aggregate_function(std::move(declaration));
+}
+
+::takatori::descriptor::aggregate_function factory::operator()(std::shared_ptr<aggregate_function_info> info) {
+    return aggregate_function(std::move(info));
 }
 
 ::takatori::descriptor::schema factory::operator()(maybe_shared_ptr<schema::declaration const> declaration) {

@@ -6,8 +6,11 @@
 
 namespace yugawara::binding {
 
-aggregate_function_info::aggregate_function_info(declaration_pointer declaration) noexcept :
-    declaration_ { std::move(declaration) }
+aggregate_function_info::aggregate_function_info(
+        declaration_pointer declaration,
+        std::optional<well_known_kind> well_known) noexcept :
+    declaration_ { std::move(declaration) },
+    well_known_ { well_known }
 {}
 
 std::size_t aggregate_function_info::class_id() const noexcept {
@@ -27,6 +30,10 @@ aggregate_function_info::declaration_pointer const& aggregate_function_info::sha
     return declaration_;
 }
 
+std::optional<aggregate_function_info::well_known_kind> aggregate_function_info::well_known() const noexcept {
+    return well_known_;
+}
+
 bool operator==(aggregate_function_info const& a, aggregate_function_info const& b) noexcept {
     return a.declaration().definition_id() == b.declaration().definition_id();
 }
@@ -36,7 +43,11 @@ bool operator!=(aggregate_function_info const& a, aggregate_function_info const&
 }
 
 std::ostream& operator<<(std::ostream& out, aggregate_function_info const& value) {
-    return out << value.declaration();
+    out << value.declaration();
+    if (auto well_known = value.well_known()) {
+        out << " [well_known=" << *well_known << "]";
+    }
+    return out;
 }
 
 bool aggregate_function_info::equals(::takatori::descriptor::aggregate_function::entity_type const& other) const noexcept {
