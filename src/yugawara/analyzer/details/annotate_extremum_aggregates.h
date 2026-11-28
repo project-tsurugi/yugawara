@@ -5,7 +5,7 @@
 namespace yugawara::analyzer::details {
 
 /**
- * @brief adds the MIN/MAX optimization hints to the aggregate functions (see binding::aggregate_function_info::extremum_kind).
+ * @brief adds the MIN/MAX optimization hints to the aggregate functions (see binding::aggregate_function_info::early_stop_order()).
  * @details This only annotates the `aggregate` operators which satisfy all of the following:
  *
  *      - it has no group keys (that is, it aggregates the whole input relation)

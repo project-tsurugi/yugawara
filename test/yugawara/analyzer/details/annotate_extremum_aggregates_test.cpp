@@ -24,7 +24,7 @@ namespace yugawara::analyzer::details {
 // import test utils
 using namespace ::yugawara::testing;
 
-using extremum_kind = binding::aggregate_function_info::extremum_kind;
+using sort_direction = ::takatori::relation::sort_direction;
 using well_known_kind = binding::aggregate_function_info::well_known_kind;
 
 class annotate_extremum_aggregates_test : public ::testing::Test {
@@ -119,8 +119,10 @@ protected:
         });
     }
 
-    static std::optional<extremum_kind> extremum_of(relation::intermediate::aggregate const& expr, std::size_t index = 0) {
-        return binding::unwrap(expr.columns()[index].function()).extremum();
+    static std::optional<sort_direction> early_stop_order_of(
+            relation::intermediate::aggregate const& expr,
+            std::size_t index = 0) {
+        return binding::unwrap(expr.columns()[index].function()).early_stop_order();
     }
 };
 
@@ -131,7 +133,7 @@ TEST_F(annotate_extremum_aggregates_test, max_nullable) {
     in.output() >> agg.input();
 
     annotate_extremum_aggregates(graph);
-    EXPECT_EQ(extremum_of(agg), extremum_kind::maximum);
+    EXPECT_EQ(early_stop_order_of(agg), sort_direction::descendant);
 }
 
 TEST_F(annotate_extremum_aggregates_test, min_not_null) {
@@ -141,7 +143,7 @@ TEST_F(annotate_extremum_aggregates_test, min_not_null) {
     in.output() >> agg.input();
 
     annotate_extremum_aggregates(graph);
-    EXPECT_EQ(extremum_of(agg), extremum_kind::minimum);
+    EXPECT_EQ(early_stop_order_of(agg), sort_direction::ascendant);
 }
 
 TEST_F(annotate_extremum_aggregates_test, min_nullable) {
@@ -151,7 +153,7 @@ TEST_F(annotate_extremum_aggregates_test, min_nullable) {
     in.output() >> agg.input();
 
     annotate_extremum_aggregates(graph);
-    EXPECT_FALSE(extremum_of(agg));
+    EXPECT_FALSE(early_stop_order_of(agg));
 }
 
 TEST_F(annotate_extremum_aggregates_test, through_filter) {
@@ -165,7 +167,7 @@ TEST_F(annotate_extremum_aggregates_test, through_filter) {
     cond.output() >> agg.input();
 
     annotate_extremum_aggregates(graph);
-    EXPECT_EQ(extremum_of(agg), extremum_kind::minimum);
+    EXPECT_EQ(early_stop_order_of(agg), sort_direction::ascendant);
 }
 
 TEST_F(annotate_extremum_aggregates_test, group_keys) {
@@ -182,7 +184,7 @@ TEST_F(annotate_extremum_aggregates_test, group_keys) {
     in.output() >> agg.input();
 
     annotate_extremum_aggregates(graph);
-    EXPECT_FALSE(extremum_of(agg));
+    EXPECT_FALSE(early_stop_order_of(agg));
 }
 
 TEST_F(annotate_extremum_aggregates_test, not_well_known) {
@@ -193,7 +195,7 @@ TEST_F(annotate_extremum_aggregates_test, not_well_known) {
     in.output() >> agg.input();
 
     annotate_extremum_aggregates(graph);
-    EXPECT_FALSE(extremum_of(agg));
+    EXPECT_FALSE(early_stop_order_of(agg));
 }
 
 TEST_F(annotate_extremum_aggregates_test, shared_function_not_affected) {
@@ -219,9 +221,9 @@ TEST_F(annotate_extremum_aggregates_test, shared_function_not_affected) {
     in1.output() >> agg1.input();
 
     annotate_extremum_aggregates(graph);
-    EXPECT_EQ(extremum_of(agg0), extremum_kind::minimum);
+    EXPECT_EQ(early_stop_order_of(agg0), sort_direction::ascendant);
     EXPECT_EQ(binding::unwrap(agg0.columns()[0].function()).well_known(), well_known_kind::min);
-    EXPECT_FALSE(extremum_of(agg1));
+    EXPECT_FALSE(early_stop_order_of(agg1));
 }
 
 TEST_F(annotate_extremum_aggregates_test, through_limit) {
@@ -237,7 +239,7 @@ TEST_F(annotate_extremum_aggregates_test, through_limit) {
     lim.output() >> agg.input();
 
     annotate_extremum_aggregates(graph);
-    EXPECT_EQ(extremum_of(agg), extremum_kind::minimum);
+    EXPECT_EQ(early_stop_order_of(agg), sort_direction::ascendant);
 }
 
 TEST_F(annotate_extremum_aggregates_test, min_defined_by_project) {
@@ -252,7 +254,7 @@ TEST_F(annotate_extremum_aggregates_test, min_defined_by_project) {
     proj.output() >> agg.input();
 
     annotate_extremum_aggregates(graph);
-    EXPECT_FALSE(extremum_of(agg));
+    EXPECT_FALSE(early_stop_order_of(agg));
 }
 
 TEST_F(annotate_extremum_aggregates_test, max_defined_by_project) {
@@ -268,7 +270,7 @@ TEST_F(annotate_extremum_aggregates_test, max_defined_by_project) {
     proj.output() >> agg.input();
 
     annotate_extremum_aggregates(graph);
-    EXPECT_EQ(extremum_of(agg), extremum_kind::maximum);
+    EXPECT_EQ(early_stop_order_of(agg), sort_direction::descendant);
 }
 
 TEST_F(annotate_extremum_aggregates_test, min_inner_join_right) {
@@ -282,7 +284,7 @@ TEST_F(annotate_extremum_aggregates_test, min_inner_join_right) {
     join.output() >> agg.input();
 
     annotate_extremum_aggregates(graph);
-    EXPECT_EQ(extremum_of(agg), extremum_kind::minimum);
+    EXPECT_EQ(early_stop_order_of(agg), sort_direction::ascendant);
 }
 
 TEST_F(annotate_extremum_aggregates_test, min_left_outer_join_right) {
@@ -297,7 +299,7 @@ TEST_F(annotate_extremum_aggregates_test, min_left_outer_join_right) {
     join.output() >> agg.input();
 
     annotate_extremum_aggregates(graph);
-    EXPECT_FALSE(extremum_of(agg));
+    EXPECT_FALSE(early_stop_order_of(agg));
 }
 
 TEST_F(annotate_extremum_aggregates_test, min_left_outer_join_left) {
@@ -311,7 +313,7 @@ TEST_F(annotate_extremum_aggregates_test, min_left_outer_join_left) {
     join.output() >> agg.input();
 
     annotate_extremum_aggregates(graph);
-    EXPECT_EQ(extremum_of(agg), extremum_kind::minimum);
+    EXPECT_EQ(early_stop_order_of(agg), sort_direction::ascendant);
 }
 
 TEST_F(annotate_extremum_aggregates_test, min_full_outer_join) {
@@ -325,7 +327,7 @@ TEST_F(annotate_extremum_aggregates_test, min_full_outer_join) {
     join.output() >> agg.input();
 
     annotate_extremum_aggregates(graph);
-    EXPECT_FALSE(extremum_of(agg));
+    EXPECT_FALSE(early_stop_order_of(agg));
 }
 
 } // namespace yugawara::analyzer::details

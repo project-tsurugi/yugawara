@@ -33,8 +33,6 @@ namespace relation = ::takatori::relation;
 using ::takatori::util::optional_ptr;
 using ::takatori::util::unsafe_downcast;
 
-using extremum_kind = binding::aggregate_function_info::extremum_kind;
-
 namespace {
 
 template<class Columns>
@@ -145,14 +143,14 @@ bool never_becomes_null(
 }
 
 /**
- * @brief returns the MIN/MAX optimization hint for the given function call.
+ * @brief returns the optimization hint of the early stop for the given function call.
  * @param info the function information
  * @param input the input port of the aggregate operator
  * @param argument the argument of the function call
- * @return the hint
+ * @return the order of the input rows (see binding::aggregate_function_info::early_stop_order())
  * @return empty if the function call cannot have the hint
  */
-std::optional<extremum_kind> find_extremum_kind(
+std::optional<relation::sort_direction> find_early_stop_order(
         binding::aggregate_function_info const& info,
         relation::expression::input_port_type const& input,
         descriptor::variable const& argument) {
@@ -167,10 +165,10 @@ std::optional<extremum_kind> find_extremum_kind(
             if (!never_becomes_null(input, argument)) {
                 return {};
             }
-            return extremum_kind::minimum;
+            return relation::sort_direction::ascendant;
         case well_known_kind::max:
             // NOTE: nulls never come first in descending order
-            return extremum_kind::maximum;
+            return relation::sort_direction::descendant;
     }
     std::abort();
 }
@@ -184,17 +182,17 @@ void process(relation::intermediate::aggregate& expr) {
         return;
     }
     auto&& info = binding::unwrap(column.function());
-    if (info.extremum()) {
+    if (info.early_stop_order()) {
         return;
     }
-    auto kind = find_extremum_kind(info, expr.input(), column.arguments().front());
-    if (!kind) {
+    auto order = find_early_stop_order(info, expr.input(), column.arguments().front());
+    if (!order) {
         return;
     }
     column.function() = binding::wrap(std::make_shared<binding::aggregate_function_info>(
             info.shared_declaration(),
             info.well_known(),
-            kind));
+            order));
 }
 
 } // namespace

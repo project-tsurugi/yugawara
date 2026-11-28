@@ -9,10 +9,10 @@ namespace yugawara::binding {
 aggregate_function_info::aggregate_function_info(
         declaration_pointer declaration,
         std::optional<well_known_kind> well_known,
-        std::optional<extremum_kind> extremum) noexcept :
+        std::optional<sort_direction> early_stop_order) noexcept :
     declaration_ { std::move(declaration) },
     well_known_ { well_known },
-    extremum_ { extremum }
+    early_stop_order_ { early_stop_order }
 {}
 
 std::size_t aggregate_function_info::class_id() const noexcept {
@@ -36,8 +36,8 @@ std::optional<aggregate_function_info::well_known_kind> aggregate_function_info:
     return well_known_;
 }
 
-std::optional<aggregate_function_info::extremum_kind> aggregate_function_info::extremum() const noexcept {
-    return extremum_;
+std::optional<aggregate_function_info::sort_direction> aggregate_function_info::early_stop_order() const noexcept {
+    return early_stop_order_;
 }
 
 bool operator==(aggregate_function_info const& a, aggregate_function_info const& b) noexcept {
@@ -53,8 +53,8 @@ std::ostream& operator<<(std::ostream& out, aggregate_function_info const& value
     if (auto well_known = value.well_known()) {
         out << " [well_known=" << *well_known << "]";
     }
-    if (auto extremum = value.extremum()) {
-        out << " [extremum=" << *extremum << "]";
+    if (auto order = value.early_stop_order()) {
+        out << " [early_stop_order=" << *order << "]";
     }
     return out;
 }
