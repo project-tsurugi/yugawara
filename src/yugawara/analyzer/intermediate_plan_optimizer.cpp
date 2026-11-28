@@ -107,7 +107,7 @@ void intermediate_plan_optimizer::operator()(::takatori::relation::graph_type& g
             graph,
             flow_volume,
             compute_join_keys_features(options_.runtime_features()));
-    details::annotate_extremum_aggregates(graph, capability_options);
+    details::annotate_extremum_aggregates(graph);
     details::rewrite_scan(
             graph,
             options_.index_estimator(),

@@ -1,42 +1,181 @@
 #include "annotate_extremum_aggregates.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <memory>
 #include <optional>
 
 #include <takatori/relation/scan.h>
+#include <takatori/relation/filter.h>
+#include <takatori/relation/project.h>
+#include <takatori/relation/buffer.h>
+#include <takatori/relation/join_find.h>
+#include <takatori/relation/join_scan.h>
+#include <takatori/relation/apply.h>
 #include <takatori/relation/intermediate/aggregate.h>
+#include <takatori/relation/intermediate/distinct.h>
+#include <takatori/relation/intermediate/join.h>
+#include <takatori/relation/intermediate/limit.h>
 
 #include <takatori/util/downcast.h>
+#include <takatori/util/optional_ptr.h>
 
 #include <yugawara/binding/aggregate_function_info.h>
+#include <yugawara/binding/extract.h>
 
 #include "ordered_relation.h"
 
 namespace yugawara::analyzer::details {
 
+namespace descriptor = ::takatori::descriptor;
 namespace relation = ::takatori::relation;
 
+using ::takatori::util::optional_ptr;
 using ::takatori::util::unsafe_downcast;
 
 using extremum_kind = binding::aggregate_function_info::extremum_kind;
 
 namespace {
 
-std::optional<extremum_kind> find_extremum_kind(binding::aggregate_function_info const& info) {
+template<class Columns>
+bool defines(Columns const& columns, descriptor::variable const& variable) {
+    return std::any_of(columns.begin(), columns.end(), [&](auto const& column) {
+        return column.variable() == variable;
+    });
+}
+
+bool never_becomes_null(
+        relation::expression::input_port_type const& input,
+        descriptor::variable const& variable);
+
+bool is_not_nullable(optional_ptr<storage::column const> column) {
+    return column && !column->criteria().nullity().nullable();
+}
+
+template<class Join>
+bool never_becomes_null_in_index_join(Join const& expr, descriptor::variable const& variable) {
+    for (auto&& column : expr.columns()) {
+        if (column.destination() == variable) {
+            // NOTE: only inner joins never pad the columns of the index side with nulls
+            return expr.operator_kind() == relation::join_kind::inner
+                    && is_not_nullable(binding::extract_if<storage::column>(column.source()));
+        }
+    }
+    return never_becomes_null(expr.left(), variable);
+}
+
+bool never_becomes_null_in_join(
+        relation::intermediate::join const& expr,
+        descriptor::variable const& variable) {
+    // NOTE: the columns from the outer side may be padded with nulls, so that we never look into such the sides
+    bool left = false;
+    bool right = false;
+    switch (expr.operator_kind()) {
+        case relation::join_kind::inner:
+            left = true;
+            right = true;
+            break;
+        case relation::join_kind::left_outer:
+        case relation::join_kind::left_outer_at_most_one:
+        case relation::join_kind::semi:
+        case relation::join_kind::anti:
+            left = true;
+            break;
+        case relation::join_kind::full_outer:
+            break;
+    }
+    return (left && never_becomes_null(expr.left(), variable))
+            || (right && never_becomes_null(expr.right(), variable));
+}
+
+/**
+ * @brief returns whether or not the given variable never becomes null in the given input.
+ * @details This follows the operators which pass the variable as is, up to the table column which defines the
+ *      variable, and then returns whether or not the column is not nullable.
+ *      This never looks into the sides of outer joins which may be padded with nulls, and returns `false`
+ *      at the operators which define other variables (e.g. `project` which defines the variable, `aggregate`,
+ *      `union`, and `escape`).
+ * @param input the input port of the operator which refers the variable
+ * @param variable the target variable
+ * @return true if the variable never becomes null
+ * @return false if the variable may become null, or it is not sure
+ */
+bool never_becomes_null(
+        relation::expression::input_port_type const& input,
+        descriptor::variable const& variable) {
+    auto upstream = input.opposite();
+    if (!upstream) {
+        return false;
+    }
+    auto&& expr = upstream->owner();
+    switch (expr.kind()) {
+        case relation::scan::tag:
+            return is_not_nullable(find_source_column(unsafe_downcast<relation::scan>(expr), variable));
+        case relation::filter::tag:
+            return never_becomes_null(unsafe_downcast<relation::filter>(expr).input(), variable);
+        case relation::buffer::tag:
+            return never_becomes_null(unsafe_downcast<relation::buffer>(expr).input(), variable);
+        case relation::intermediate::limit::tag:
+            return never_becomes_null(unsafe_downcast<relation::intermediate::limit>(expr).input(), variable);
+        case relation::intermediate::distinct::tag:
+            return never_becomes_null(unsafe_downcast<relation::intermediate::distinct>(expr).input(), variable);
+        case relation::project::tag: {
+            auto&& project = unsafe_downcast<relation::project>(expr);
+            if (defines(project.columns(), variable)) {
+                return false;
+            }
+            return never_becomes_null(project.input(), variable);
+        }
+        case relation::apply::tag: {
+            auto&& apply = unsafe_downcast<relation::apply>(expr);
+            if (defines(apply.columns(), variable)) {
+                return false;
+            }
+            return never_becomes_null(apply.input(), variable);
+        }
+        case relation::join_find::tag:
+            return never_becomes_null_in_index_join(unsafe_downcast<relation::join_find>(expr), variable);
+        case relation::join_scan::tag:
+            return never_becomes_null_in_index_join(unsafe_downcast<relation::join_scan>(expr), variable);
+        case relation::intermediate::join::tag:
+            return never_becomes_null_in_join(unsafe_downcast<relation::intermediate::join>(expr), variable);
+        default:
+            return false;
+    }
+}
+
+/**
+ * @brief returns the MIN/MAX optimization hint for the given function call.
+ * @param info the function information
+ * @param input the input port of the aggregate operator
+ * @param argument the argument of the function call
+ * @return the hint
+ * @return empty if the function call cannot have the hint
+ */
+std::optional<extremum_kind> find_extremum_kind(
+        binding::aggregate_function_info const& info,
+        relation::expression::input_port_type const& input,
+        descriptor::variable const& argument) {
     using well_known_kind = binding::aggregate_function_info::well_known_kind;
     auto well_known = info.well_known();
     if (!well_known) {
         return {};
     }
     switch (*well_known) {
-        case well_known_kind::min: return extremum_kind::minimum;
-        case well_known_kind::max: return extremum_kind::maximum;
+        case well_known_kind::min:
+            // NOTE: nulls are the smallest values, so that the first row in ascending order may have null
+            if (!never_becomes_null(input, argument)) {
+                return {};
+            }
+            return extremum_kind::minimum;
+        case well_known_kind::max:
+            // NOTE: nulls never come first in descending order
+            return extremum_kind::maximum;
     }
     std::abort();
 }
 
-void process(relation::intermediate::aggregate& expr, path_capability_options const& capability_options) {
+void process(relation::intermediate::aggregate& expr) {
     if (!expr.group_keys().empty() || expr.columns().size() != 1) {
         return;
     }
@@ -48,21 +187,8 @@ void process(relation::intermediate::aggregate& expr, path_capability_options co
     if (info.extremum()) {
         return;
     }
-    auto kind = find_extremum_kind(info);
+    auto kind = find_extremum_kind(info, expr.input(), column.arguments().front());
     if (!kind) {
-        return;
-    }
-    auto path = find_ordered_source(expr.input(), capability_options);
-    if (!path.end || path.end->kind() != relation::scan::tag) {
-        return;
-    }
-    auto&& scan = unsafe_downcast<relation::scan>(*path.end);
-    auto source = find_source_column(scan, column.arguments().front());
-    if (!source) {
-        return;
-    }
-    // NOTE: nulls are the smallest values, so that the first row in ascending order may have null
-    if (*kind == extremum_kind::minimum && source->criteria().nullity().nullable()) {
         return;
     }
     column.function() = binding::wrap(std::make_shared<binding::aggregate_function_info>(
@@ -73,12 +199,10 @@ void process(relation::intermediate::aggregate& expr, path_capability_options co
 
 } // namespace
 
-void annotate_extremum_aggregates(
-        relation::graph_type& graph,
-        path_capability_options const& capability_options) {
+void annotate_extremum_aggregates(relation::graph_type& graph) {
     for (auto&& expr : graph) {
         if (expr.kind() == relation::intermediate::aggregate::tag) {
-            process(unsafe_downcast<relation::intermediate::aggregate>(expr), capability_options);
+            process(unsafe_downcast<relation::intermediate::aggregate>(expr));
         }
     }
 }

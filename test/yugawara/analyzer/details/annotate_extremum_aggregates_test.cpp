@@ -6,6 +6,9 @@
 
 #include <takatori/relation/scan.h>
 #include <takatori/relation/filter.h>
+#include <takatori/relation/project.h>
+#include <takatori/relation/intermediate/join.h>
+#include <takatori/relation/intermediate/limit.h>
 #include <takatori/relation/emit.h>
 #include <takatori/relation/intermediate/aggregate.h>
 
@@ -61,20 +64,38 @@ protected:
             true,
     });
 
-    path_capability_options options {};
-
     descriptor::variable k = bindings.stream_variable("k");
     descriptor::variable n = bindings.stream_variable("n");
     descriptor::variable r = bindings.stream_variable("r");
 
     relation::scan& add_scan(relation::graph_type& graph) {
+        return add_scan(graph, k, n);
+    }
+
+    relation::scan& add_scan(
+            relation::graph_type& graph,
+            descriptor::variable const& k_var,
+            descriptor::variable const& n_var) {
         return graph.insert(relation::scan {
                 bindings(*i0),
                 {
-                        { t0k, k },
-                        { t0n, n },
+                        { t0k, k_var },
+                        { t0n, n_var },
                 },
         });
+    }
+
+    relation::intermediate::join& add_join(
+            relation::graph_type& graph,
+            relation::join_kind kind,
+            relation::expression::output_port_type& left,
+            relation::expression::output_port_type& right) {
+        auto&& join = graph.insert(relation::intermediate::join {
+                kind,
+        });
+        left >> join.left();
+        right >> join.right();
+        return join;
     }
 
     // the function descriptors which the SQL front-end marks as well-known
@@ -109,7 +130,7 @@ TEST_F(annotate_extremum_aggregates_test, max_nullable) {
     auto&& agg = add_aggregate(graph, max_marked(), n);
     in.output() >> agg.input();
 
-    annotate_extremum_aggregates(graph, options);
+    annotate_extremum_aggregates(graph);
     EXPECT_EQ(extremum_of(agg), extremum_kind::maximum);
 }
 
@@ -119,7 +140,7 @@ TEST_F(annotate_extremum_aggregates_test, min_not_null) {
     auto&& agg = add_aggregate(graph, min_marked(), k);
     in.output() >> agg.input();
 
-    annotate_extremum_aggregates(graph, options);
+    annotate_extremum_aggregates(graph);
     EXPECT_EQ(extremum_of(agg), extremum_kind::minimum);
 }
 
@@ -129,7 +150,7 @@ TEST_F(annotate_extremum_aggregates_test, min_nullable) {
     auto&& agg = add_aggregate(graph, min_marked(), n);
     in.output() >> agg.input();
 
-    annotate_extremum_aggregates(graph, options);
+    annotate_extremum_aggregates(graph);
     EXPECT_FALSE(extremum_of(agg));
 }
 
@@ -143,7 +164,7 @@ TEST_F(annotate_extremum_aggregates_test, through_filter) {
     in.output() >> cond.input();
     cond.output() >> agg.input();
 
-    annotate_extremum_aggregates(graph, options);
+    annotate_extremum_aggregates(graph);
     EXPECT_EQ(extremum_of(agg), extremum_kind::minimum);
 }
 
@@ -160,7 +181,7 @@ TEST_F(annotate_extremum_aggregates_test, group_keys) {
     });
     in.output() >> agg.input();
 
-    annotate_extremum_aggregates(graph, options);
+    annotate_extremum_aggregates(graph);
     EXPECT_FALSE(extremum_of(agg));
 }
 
@@ -171,7 +192,7 @@ TEST_F(annotate_extremum_aggregates_test, not_well_known) {
     auto&& agg = add_aggregate(graph, bindings(max_function), k);
     in.output() >> agg.input();
 
-    annotate_extremum_aggregates(graph, options);
+    annotate_extremum_aggregates(graph);
     EXPECT_FALSE(extremum_of(agg));
 }
 
@@ -197,10 +218,114 @@ TEST_F(annotate_extremum_aggregates_test, shared_function_not_affected) {
     in0.output() >> agg0.input();
     in1.output() >> agg1.input();
 
-    annotate_extremum_aggregates(graph, options);
+    annotate_extremum_aggregates(graph);
     EXPECT_EQ(extremum_of(agg0), extremum_kind::minimum);
     EXPECT_EQ(binding::unwrap(agg0.columns()[0].function()).well_known(), well_known_kind::min);
     EXPECT_FALSE(extremum_of(agg1));
+}
+
+TEST_F(annotate_extremum_aggregates_test, through_limit) {
+    // the order of the input does not matter
+    relation::graph_type graph {};
+    auto&& in = add_scan(graph);
+    auto&& lim = graph.insert(relation::intermediate::limit {
+            std::vector<descriptor::variable> {},
+            std::vector<relation::intermediate::limit::sort_key> { { n } },
+    });
+    auto&& agg = add_aggregate(graph, min_marked(), k);
+    in.output() >> lim.input();
+    lim.output() >> agg.input();
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_EQ(extremum_of(agg), extremum_kind::minimum);
+}
+
+TEST_F(annotate_extremum_aggregates_test, min_defined_by_project) {
+    relation::graph_type graph {};
+    auto&& in = add_scan(graph);
+    auto x = bindings.stream_variable("x");
+    auto&& proj = graph.insert(relation::project {
+            relation::project::column { varref(k), x },
+    });
+    auto&& agg = add_aggregate(graph, min_marked(), x);
+    in.output() >> proj.input();
+    proj.output() >> agg.input();
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_FALSE(extremum_of(agg));
+}
+
+TEST_F(annotate_extremum_aggregates_test, max_defined_by_project) {
+    // MAX does not depend on the nullity of the argument
+    relation::graph_type graph {};
+    auto&& in = add_scan(graph);
+    auto x = bindings.stream_variable("x");
+    auto&& proj = graph.insert(relation::project {
+            relation::project::column { varref(n), x },
+    });
+    auto&& agg = add_aggregate(graph, max_marked(), x);
+    in.output() >> proj.input();
+    proj.output() >> agg.input();
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_EQ(extremum_of(agg), extremum_kind::maximum);
+}
+
+TEST_F(annotate_extremum_aggregates_test, min_inner_join_right) {
+    relation::graph_type graph {};
+    auto k1 = bindings.stream_variable("k1");
+    auto n1 = bindings.stream_variable("n1");
+    auto&& left = add_scan(graph);
+    auto&& right = add_scan(graph, k1, n1);
+    auto&& join = add_join(graph, relation::join_kind::inner, left.output(), right.output());
+    auto&& agg = add_aggregate(graph, min_marked(), k1);
+    join.output() >> agg.input();
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_EQ(extremum_of(agg), extremum_kind::minimum);
+}
+
+TEST_F(annotate_extremum_aggregates_test, min_left_outer_join_right) {
+    // the right columns may be padded with nulls
+    relation::graph_type graph {};
+    auto k1 = bindings.stream_variable("k1");
+    auto n1 = bindings.stream_variable("n1");
+    auto&& left = add_scan(graph);
+    auto&& right = add_scan(graph, k1, n1);
+    auto&& join = add_join(graph, relation::join_kind::left_outer, left.output(), right.output());
+    auto&& agg = add_aggregate(graph, min_marked(), k1);
+    join.output() >> agg.input();
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_FALSE(extremum_of(agg));
+}
+
+TEST_F(annotate_extremum_aggregates_test, min_left_outer_join_left) {
+    relation::graph_type graph {};
+    auto k1 = bindings.stream_variable("k1");
+    auto n1 = bindings.stream_variable("n1");
+    auto&& left = add_scan(graph);
+    auto&& right = add_scan(graph, k1, n1);
+    auto&& join = add_join(graph, relation::join_kind::left_outer, left.output(), right.output());
+    auto&& agg = add_aggregate(graph, min_marked(), k);
+    join.output() >> agg.input();
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_EQ(extremum_of(agg), extremum_kind::minimum);
+}
+
+TEST_F(annotate_extremum_aggregates_test, min_full_outer_join) {
+    relation::graph_type graph {};
+    auto k1 = bindings.stream_variable("k1");
+    auto n1 = bindings.stream_variable("n1");
+    auto&& left = add_scan(graph);
+    auto&& right = add_scan(graph, k1, n1);
+    auto&& join = add_join(graph, relation::join_kind::full_outer, left.output(), right.output());
+    auto&& agg = add_aggregate(graph, min_marked(), k);
+    join.output() >> agg.input();
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_FALSE(extremum_of(agg));
 }
 
 } // namespace yugawara::analyzer::details
