@@ -36,6 +36,7 @@ std::optional<row_prefix_requirement> find_limit_requirement(relation::intermedi
             expr.sort_keys(),
             !slice.count().is_absent(),
             count,
+            false,
     };
 }
 
@@ -56,6 +57,7 @@ std::optional<row_prefix_requirement> find_aggregate_requirement(relation::inter
             { { column.arguments().front(), *order } },
             true,
             1,
+            true,
     };
 }
 

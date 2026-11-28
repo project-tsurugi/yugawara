@@ -112,22 +112,25 @@ void apply_index_to_scan(
 }
 
 /**
- * @brief the row order requested by the downstream `limit` of a `scan`.
+ * @brief the row order requested by the downstream operator of a `scan` (see row_prefix_requirement).
  */
 struct order_request {
     /// @brief the sort keys, as the columns of the scan.
     std::vector<storage::details::index_key_element> sort_keys;
 
-    /// @brief whether or not the `limit` has the row count.
+    /// @brief whether or not the requesting operator has the row count.
     bool counted;
 
-    /// @brief the immediate row count of the `limit`, or empty if it is absent or not immediate.
+    /// @brief the immediate row count of the requesting operator, or empty if it is absent or not immediate.
     std::optional<std::size_t> count;
+
+    /// @brief whether or not the request is optional (see row_prefix_requirement::optional).
+    bool optional;
 
     /// @brief the `filter` operators which directly follow the scan (see collect_succeeding_filters()).
     std::vector<relation::filter*> filters;
 
-    /// @brief the capabilities of the path from the last `filters` (or the scan) to the `limit`.
+    /// @brief the capabilities of the path from the last `filters` (or the scan) to the requesting operator.
     path_capability_set capabilities;
 };
 
@@ -160,7 +163,7 @@ struct order_request {
             ? find_ordered_destination(expr, options)
             : find_ordered_destination(filters.back()->output(), options);
     auto&& destination = path.end;
-    if (!destination || destination->kind() != relation::intermediate::limit::tag) {
+    if (!destination) {
         return {};
     }
     auto requirement = find_row_prefix_requirement(*destination);
@@ -175,6 +178,7 @@ struct order_request {
             std::move(*sort_keys),
             requirement->counted,
             requirement->count,
+            requirement->optional,
             std::move(filters),
             path.capabilities,
     };
@@ -225,11 +229,11 @@ struct order_request {
 }
 
 /**
- * @brief returns whether or not each row of the scan becomes exactly one input row of the requesting `limit`,
+ * @brief returns whether or not each row of the scan becomes exactly one input row of the requesting operator,
  *      after applying the candidate to the scan.
  * @param request the order request
  * @param candidate the candidate to apply
- * @return true if each row of the scan becomes exactly one input row of the `limit`
+ * @return true if each row of the scan becomes exactly one input row of the requesting operator
  * @return false otherwise
  */
 [[nodiscard]] bool keeps_rows(order_request const& request, index_candidate const& candidate) {
@@ -260,7 +264,7 @@ struct order_request {
 }
 
 /**
- * @brief how an index candidate provides the row order requested by the downstream `limit`.
+ * @brief how an index candidate provides the row order requested by the downstream operator.
  */
 struct order_decision {
     /// @brief how the candidate provides the row order.
@@ -312,8 +316,8 @@ private:
         scan_key_collector collector {};
         // NOTE: this may return false if the scan has no conditions, but the collector is still available
         bool has_terms = collector(expr, scan_key_collector::scope::scan);
-        auto request = find_order_request(expr, capability_options_);
-        if (!has_terms && !request) {
+        auto requested_order = find_order_request(expr, capability_options_);
+        if (!has_terms && !requested_order) {
             return;
         }
         auto&& table = binding::extract<storage::index>(expr.source()).table();
@@ -339,21 +343,28 @@ private:
             VLOG(50) << "index " << entry->simple_name() << ": " << current.result;
             candidates.emplace_back(std::move(current));
         }
-        if (!request) {
-            apply_index_to_scan(expr, candidates[select(candidates)], work_graph_);
+        if (requested_order) {
+            auto [selected, decision] = select_ordered(candidates, *requested_order);
+            // NOTE: if the request is optional and no candidates provide the order,
+            // the plan must be same as the one without the request (see row_prefix_requirement::optional)
+            if (!requested_order->optional || decision.order != candidate_order::none) {
+                auto&& candidate = candidates[selected];
+                // NOTE: find and range scan read the same entries of the index, and only the scan provides
+                // the row order, so that whether to use find is determined here, after the index selection
+                if (decision.order != candidate_order::none) {
+                    candidate.kind = index_candidate::access_kind::range_scan;
+                }
+                apply_index_to_scan(expr, candidate, work_graph_);
+                // NOTE: the candidate which provides the row order is always a scan (see above),
+                // so that the target scan is still alive here
+                apply_order(expr, decision);
+                return;
+            }
+        }
+        if (!has_terms) {
             return;
         }
-        auto [selected, decision] = select_ordered(candidates, *request);
-        auto&& candidate = candidates[selected];
-        // NOTE: find and range scan read the same entries of the index, and only the scan provides the row order,
-        // so that whether to use find is determined here, after the index selection
-        if (decision.order != candidate_order::none) {
-            candidate.kind = index_candidate::access_kind::range_scan;
-        }
-        apply_index_to_scan(expr, candidate, work_graph_);
-        // NOTE: the candidate which provides the row order is always a scan (see above),
-        // so that the target scan is still alive here
-        apply_order(expr, decision);
+        apply_index_to_scan(expr, candidates[select(candidates)], work_graph_);
     }
 
     static void apply_order(relation::scan& expr, order_decision const& decision) {

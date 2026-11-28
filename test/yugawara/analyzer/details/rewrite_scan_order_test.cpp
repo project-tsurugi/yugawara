@@ -12,8 +12,11 @@
 #include <takatori/relation/emit.h>
 #include <takatori/relation/find.h>
 #include <takatori/relation/join_find.h>
+#include <takatori/relation/intermediate/aggregate.h>
 #include <takatori/relation/intermediate/limit.h>
 
+#include <yugawara/aggregate/declaration.h>
+#include <yugawara/binding/aggregate_function_info.h>
 #include <yugawara/binding/factory.h>
 #include <yugawara/storage/configurable_provider.h>
 
@@ -250,6 +253,37 @@ protected:
                         { 0, std::move(output) },
                 },
                 kind,
+        });
+    }
+
+    relation::intermediate::aggregate& add_extremum(
+            relation::graph_type& r,
+            ::takatori::relation::sort_direction kind,
+            descriptor::variable const& argument) {
+        bool minimum = kind == ::takatori::relation::sort_direction::ascendant;
+        auto decl = std::make_shared<aggregate::declaration>(aggregate::declaration {
+                aggregate::declaration::minimum_builtin_function_id + (minimum ? 1 : 2),
+                minimum ? "min" : "max",
+                t::int4(),
+                {
+                        t::int4(),
+                },
+                true,
+        });
+        return r.insert(relation::intermediate::aggregate {
+                {},
+                {
+                        {
+                                binding::wrap(std::make_shared<binding::aggregate_function_info>(
+                                        std::move(decl),
+                                        minimum
+                                                ? binding::aggregate_function_info::well_known_kind::min
+                                                : binding::aggregate_function_info::well_known_kind::max,
+                                        kind)),
+                                argument,
+                                bindings.stream_variable("r"),
+                        },
+                },
         });
     }
 
@@ -1152,6 +1186,107 @@ TEST_F(rewrite_scan_order_test, scan_limit_only_with_residual) {
     apply(r, scan_capability_options { false, true, false, false });
 
     EXPECT_EQ(r0.source(), bindings(*i2));
+    EXPECT_FALSE(r0.direction());
+}
+
+
+TEST_F(rewrite_scan_order_test, extremum_early_stop) {
+    /*
+     * scan:r0{I2} - aggregate:r1[MIN(v) (extremum=minimum)] - emit:r2
+     * => scan:r0{I2V}[forward, 1] - aggregate:r1 - emit:r2
+     */
+    relation::graph_type r;
+    auto&& r0 = add_t2(r);
+    auto&& r1 = add_extremum(r, ::takatori::relation::sort_direction::ascendant, v);
+    auto&& r2 = r.insert(relation::emit { r1.columns()[0].destination() });
+    r0.output() >> r1.input();
+    r1.output() >> r2.input();
+
+    apply(r);
+
+    EXPECT_EQ(r0.source(), bindings(*i2v));
+    EXPECT_EQ(r0.row_slice(), row_slice(1));
+    EXPECT_EQ(r0.direction(), scan_direction::forward);
+}
+
+TEST_F(rewrite_scan_order_test, extremum_backward) {
+    /*
+     * scan:r0{I2} - aggregate:r1[MAX(k) (extremum=maximum)] - emit:r2
+     * => scan:r0{I2}[backward, 1] - aggregate:r1 - emit:r2
+     */
+    relation::graph_type r;
+    auto&& r0 = add_t2(r);
+    auto&& r1 = add_extremum(r, ::takatori::relation::sort_direction::descendant, k);
+    auto&& r2 = r.insert(relation::emit { r1.columns()[0].destination() });
+    r0.output() >> r1.input();
+    r1.output() >> r2.input();
+
+    apply(r);
+
+    EXPECT_EQ(r0.source(), bindings(*i2));
+    EXPECT_EQ(r0.row_slice(), row_slice(1));
+    EXPECT_EQ(r0.direction(), scan_direction::backward);
+}
+
+TEST_F(rewrite_scan_order_test, extremum_residual) {
+    /*
+     * scan:r0{I2} - filter:r1(v > 5) - aggregate:r2[MIN(k) (extremum=minimum)] - emit:r3
+     * => scan:r0{I2}[forward] - filter:r1(v > 5) - aggregate:r2 - emit:r3
+     */
+    relation::graph_type r;
+    auto&& r0 = add_t2(r);
+    auto&& r1 = r.insert(relation::filter {
+            compare(varref { v }, constant(5), scalar::comparison_operator::greater),
+    });
+    auto&& r2 = add_extremum(r, ::takatori::relation::sort_direction::ascendant, k);
+    auto&& r3 = r.insert(relation::emit { r2.columns()[0].destination() });
+    r0.output() >> r1.input();
+    r1.output() >> r2.input();
+    r2.output() >> r3.input();
+
+    apply(r);
+
+    EXPECT_EQ(r0.source(), bindings(*i2));
+    EXPECT_TRUE(r.contains(r1));
+    EXPECT_FALSE(r0.row_slice());
+    EXPECT_EQ(r0.direction(), scan_direction::forward);
+}
+
+TEST_F(rewrite_scan_order_test, extremum_not_ordered) {
+    /*
+     * scan:r0{I2} - aggregate:r1[MIN(w) (extremum=minimum)] - emit:r2
+     * => (not changed: no indices provide the order of w)
+     */
+    relation::graph_type r;
+    auto&& r0 = add_t2(r);
+    auto&& r1 = add_extremum(r, ::takatori::relation::sort_direction::ascendant, w);
+    auto&& r2 = r.insert(relation::emit { r1.columns()[0].destination() });
+    r0.output() >> r1.input();
+    r1.output() >> r2.input();
+
+    apply(r);
+
+    EXPECT_EQ(r0.source(), bindings(*i2));
+    EXPECT_FALSE(r0.row_slice());
+    EXPECT_FALSE(r0.direction());
+}
+
+TEST_F(rewrite_scan_order_test, extremum_backward_disabled) {
+    /*
+     * scan:r0{I2} - aggregate:r1[MAX(k) (extremum=maximum)] - emit:r2
+     * => (not changed, if backward scan is disabled)
+     */
+    relation::graph_type r;
+    auto&& r0 = add_t2(r);
+    auto&& r1 = add_extremum(r, ::takatori::relation::sort_direction::descendant, k);
+    auto&& r2 = r.insert(relation::emit { r1.columns()[0].destination() });
+    r0.output() >> r1.input();
+    r1.output() >> r2.input();
+
+    apply(r, without_backward_scan);
+
+    EXPECT_EQ(r0.source(), bindings(*i2));
+    EXPECT_FALSE(r0.row_slice());
     EXPECT_FALSE(r0.direction());
 }
 
