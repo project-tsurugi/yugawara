@@ -10,8 +10,6 @@
 #include <yugawara/storage/index.h>
 #include <yugawara/storage/column.h>
 
-#include "decompose_predicate.h"
-
 namespace yugawara::analyzer::details {
 
 namespace descriptor = ::takatori::descriptor;
