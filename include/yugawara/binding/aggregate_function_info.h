@@ -30,17 +30,33 @@ public:
      * @details The SQL front-end sets this when it recognizes the function call as a well-known function
      *      (e.g. by its syntax), so that the optimizer can rely on the semantics of the function without
      *      knowing the function names.
-     *      The values are compared in the order of their type, which is same as the order of the index keys,
-     *      and nulls are excluded.
      *      This is never observable from outside of the compiler: it is ignored in the comparison of
      *      aggregate_function_info, and it never appears in the serialized plans.
      */
     enum class well_known_kind {
-        /// @brief `MIN` with one argument, which returns the smallest non-null value, or `NULL` if there is no such value.
+        /**
+         * @brief `MIN` with one argument, which returns the smallest non-null value, or `NULL` if there is no such value.
+         * @details The values are compared in the order of their type, which is same as the order of the index keys.
+         */
         min,
 
-        /// @brief `MAX` with one argument, which returns the largest non-null value, or `NULL` if there is no such value.
+        /**
+         * @brief `MAX` with one argument, which returns the largest non-null value, or `NULL` if there is no such value.
+         * @details The values are compared in the order of their type, which is same as the order of the index keys.
+         */
         max,
+
+        /// @brief `COUNT(*)`, which returns the number of rows, or `0` if there are no rows.
+        count_rows,
+
+        /// @brief `COUNT` with one argument, which returns the number of non-null values, or `0` if there are no such values.
+        count,
+
+        /**
+         * @brief `COUNT(DISTINCT ...)` with one argument, which returns the number of distinct non-null values,
+         *      or `0` if there are no such values.
+         */
+        count_distinct,
     };
 
     /// @brief the sort direction type.
@@ -180,6 +196,9 @@ private:
     switch (value) {
         case kind::min: return "min"sv;
         case kind::max: return "max"sv;
+        case kind::count_rows: return "count_rows"sv;
+        case kind::count: return "count"sv;
+        case kind::count_distinct: return "count_distinct"sv;
     }
     std::abort();
 }

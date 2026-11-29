@@ -67,6 +67,16 @@ protected:
             true,
     });
 
+    std::shared_ptr<aggregate::declaration const> count_function = aggregates.add({
+            aggregate::declaration::minimum_builtin_function_id + 3,
+            "count",
+            t::int8(),
+            {
+                    t::int4(),
+            },
+            true,
+    });
+
     descriptor::variable k = bindings.stream_variable("k");
     descriptor::variable n = bindings.stream_variable("n");
     descriptor::variable r = bindings.stream_variable("r");
@@ -208,6 +218,20 @@ TEST_F(annotate_extremum_aggregates_test, not_well_known) {
     relation::graph_type graph {};
     auto&& in = add_scan(graph);
     auto&& agg = add_aggregate(graph, bindings(max_function), k);
+    in.output() >> agg.input();
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_FALSE(early_stop_order_of(agg));
+}
+
+TEST_F(annotate_extremum_aggregates_test, well_known_other_than_min_max) {
+    // the result of COUNT is not decided by the first row of the ordered input
+    relation::graph_type graph {};
+    auto&& in = add_scan(graph);
+    auto&& agg = add_aggregate(
+            graph,
+            bindings(std::make_shared<binding::aggregate_function_info>(count_function, well_known_kind::count)),
+            k);
     in.output() >> agg.input();
 
     annotate_extremum_aggregates(graph);

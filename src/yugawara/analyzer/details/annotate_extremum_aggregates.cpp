@@ -255,6 +255,10 @@ std::optional<relation::sort_direction> find_early_stop_order(
         case well_known_kind::max:
             // NOTE: nulls never come first in descending order
             return relation::sort_direction::descendant;
+        case well_known_kind::count_rows:
+        case well_known_kind::count:
+        case well_known_kind::count_distinct:
+            return {};
     }
     std::abort();
 }
