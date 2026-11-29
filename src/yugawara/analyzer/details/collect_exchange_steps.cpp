@@ -654,6 +654,7 @@ private:
             redundant_limits_.emplace(std::addressof(expr));
             return;
         }
+        // NOTE: the limit becomes a forward exchange with ordering, only if the SQL execution engine supports it
         if (!options_.runtime_features().contains(runtime_feature::ordered_forward)) {
             return;
         }
@@ -794,10 +795,10 @@ private:
         return false;
     }
 
-    [[nodiscard]] bool satisfies_count(
+    [[nodiscard]] static bool satisfies_count(
             relation::scan const& scan,
             relation::intermediate::limit const& expr,
-            path_capability_set const& capabilities) const {
+            path_capability_set const& capabilities) {
         // NOTE: the given limit must not have any group keys nor the start position (see is_redundant())
         BOOST_ASSERT(expr.group_keys().empty() && !has_start(expr.row_slice())); // NOLINT
         auto&& count = expr.row_slice().count();
@@ -806,10 +807,6 @@ private:
         }
         // NOTE: the rows from the scan must not be increased before the limit
         if (!capabilities.contains(path_capability::at_most_one)) {
-            return false;
-        }
-        // NOTE: the scan must honor its row count
-        if (!options_.runtime_features().contains(runtime_feature::scan_limit)) {
             return false;
         }
         auto&& slice = scan.row_slice();
@@ -829,7 +826,8 @@ private:
         if (expr.sort_keys().empty()) {
             return true;
         }
-        // NOTE: the scan must provide an ordered relation in its direction
+        // NOTE: the scan must provide an ordered relation in its direction (ordered_scan);
+        // a scan may have the direction for its row count (scan_limit), even if it need not provide the row order
         if (!options_.runtime_features().contains(runtime_feature::ordered_scan)) {
             return false;
         }
@@ -893,6 +891,7 @@ private:
      * @param expr the target aggregate
      */
     void decide_aggregate(relation::intermediate::aggregate& expr) {
+        // NOTE: the forward exchange with ordering is available only if the SQL execution engine supports it
         if (!options_.runtime_features().contains(runtime_feature::ordered_forward)) {
             return;
         }

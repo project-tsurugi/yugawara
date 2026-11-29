@@ -36,7 +36,6 @@ namespace yugawara::analyzer::details {
  *
  *        - if the `limit` has the row count, the operators between them never increase the number of rows,
  *          and the upstream also has the row count which is less than or equal to it
- *          (requires runtime_feature::scan_limit for the upstream `scan`)
  *        - if the `limit` has sort keys, reading the upstream `scan` in its direction provides the rows in the order
  *          (requires runtime_feature::ordered_scan), or its sort keys are a prefix of the ones of the upstream `limit`
  *

@@ -2333,31 +2333,6 @@ TEST_F(collect_exchange_steps_test, limit_redundant_count_without_scan_count) {
     EXPECT_EQ(e0.row_slice(), (relation::details::row_slice { {}, 3 }));
 }
 
-TEST_F(collect_exchange_steps_test, limit_redundant_count_disabled) {
-    /*
-     * scan:r0{count=3} - limit_relation:r1{count=3} - emit:r2
-     * => scan:r0{count=3} - offer - [forward{limit=3}] - take_flat - emit:r2 (if scan_limit is disabled)
-     */
-    relation::graph_type r;
-    auto c0 = bindings.stream_variable("c0");
-    auto c1 = bindings.stream_variable("c1");
-    auto& r0 = add_scan(r, c0, c1, {}, 3);
-    auto& r1 = r.insert(limit(3));
-    auto& r2 = r.insert(relation::emit { c0 });
-    r0.output() >> r1.input();
-    r1.output() >> r2.input();
-
-    details::step_plan_builder_options options;
-    options.runtime_features().erase(runtime_feature::scan_limit);
-    plan::graph_type p;
-    details::collect_exchange_steps(r, p, options);
-
-    auto&& o0 = next<offer>(r0.output());
-    auto&& e0 = resolve<plan::forward>(o0.destination());
-    ASSERT_EQ(p.size(), 1);
-    EXPECT_EQ(e0.row_slice(), (relation::details::row_slice { {}, 3 }));
-}
-
 TEST_F(collect_exchange_steps_test, limit_redundant_ordered) {
     /*
      * scan:r0{direction=forward, count=3} - limit_relation:r1{sort=c0, count=3} - emit:r2
