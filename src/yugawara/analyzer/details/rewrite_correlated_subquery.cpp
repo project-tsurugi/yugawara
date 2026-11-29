@@ -1036,7 +1036,11 @@ public:
             ::takatori::util::reference_vector<::takatori::scalar::expression> alternatives {};
             alternatives.reserve(2);
             alternatives.emplace_back<scalar::variable_reference>(std::move(temporal));
-            alternatives.push_back(binding::default_value_of(aggregate_column.function()));
+            auto default_value = binding::default_value_of(aggregate_column.function());
+            if (!default_value) {
+                throw_exception(std::logic_error { "default value of the aggregate function is not available" });
+            }
+            alternatives.push_back(std::move(default_value));
             project_columns.emplace_back(
                     std::move(origin),
                     std::make_unique<scalar::coalesce>(std::move(alternatives)));

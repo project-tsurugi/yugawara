@@ -17,6 +17,31 @@ namespace yugawara::binding {
 namespace {
 
 /**
+ * @brief creates the zero value of the given exact numeric type.
+ * @param type the value type
+ * @return the zero value
+ * @return empty if the type is not supported
+ */
+std::unique_ptr<takatori::scalar::immediate> create_zero_value(std::shared_ptr<::takatori::type::data const> type) {
+    switch (type->kind()) {
+        case ::takatori::type::int4::tag:
+            return std::make_unique<takatori::scalar::immediate>(
+                    std::make_shared<::takatori::value::int4>(0),
+                    std::move(type));
+        case ::takatori::type::int8::tag:
+            return std::make_unique<takatori::scalar::immediate>(
+                    std::make_shared<::takatori::value::int8>(0),
+                    std::move(type));
+        case ::takatori::type::decimal::tag:
+            return std::make_unique<takatori::scalar::immediate>(
+                    std::make_shared<::takatori::value::decimal>(::takatori::decimal::triple { 0, 0 }),
+                    std::move(type));
+        default:
+            return {};
+    }
+}
+
+/**
  * @brief returns the default kind of the well-known COUNT function.
  * @param declaration the function declaration
  * @param parameters the number of parameters of the function
@@ -27,9 +52,7 @@ aggregate_function_default_kind default_kind_of_count(aggregate::declaration con
     if (declaration.parameter_types().size() != parameters) {
         return aggregate_function_default_kind::unknown;
     }
-    using type_kind = ::takatori::type::type_kind;
-    auto return_type = declaration.return_type().kind();
-    if (return_type != type_kind::int4 && return_type != type_kind::int8 && return_type != type_kind::decimal) {
+    if (!create_zero_value(declaration.shared_return_type())) {
         return aggregate_function_default_kind::unknown;
     }
     return aggregate_function_default_kind::zero;
@@ -67,22 +90,7 @@ std::unique_ptr<takatori::scalar::immediate> default_value_of(takatori::descript
                     std::make_shared<::takatori::value::unknown>(),
                     decl.shared_return_type());
         case aggregate_function_default_kind::zero:
-            switch (decl.return_type().kind()) {
-                case ::takatori::type::int4::tag:
-                    return std::make_unique<takatori::scalar::immediate>(
-                            std::make_shared<::takatori::value::int4>(0),
-                            decl.shared_return_type());
-                case ::takatori::type::int8::tag:
-                    return std::make_unique<takatori::scalar::immediate>(
-                            std::make_shared<::takatori::value::int8>(0),
-                            decl.shared_return_type());
-                case ::takatori::type::decimal::tag:
-                    return std::make_unique<takatori::scalar::immediate>(
-                            std::make_shared<::takatori::value::decimal>(::takatori::decimal::triple { 0, 0 }),
-                            decl.shared_return_type());
-            default:
-                return {};
-            }
+            return create_zero_value(decl.shared_return_type());
         default:
             return {};
     }
