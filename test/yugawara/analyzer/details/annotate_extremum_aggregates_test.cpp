@@ -12,6 +12,9 @@
 #include <takatori/relation/emit.h>
 #include <takatori/relation/intermediate/aggregate.h>
 
+#include <takatori/scalar/match.h>
+#include <takatori/scalar/unary.h>
+
 #include <yugawara/aggregate/configurable_provider.h>
 #include <yugawara/binding/aggregate_function_info.h>
 #include <yugawara/binding/factory.h>
@@ -83,6 +86,19 @@ protected:
                         { t0n, n_var },
                 },
         });
+    }
+
+    // scan - filter[condition] - aggregate[MIN(argument)]
+    relation::intermediate::aggregate& add_filtered_min(
+            relation::graph_type& graph,
+            scalar::expression&& condition,
+            descriptor::variable const& argument) {
+        auto&& in = add_scan(graph);
+        auto&& cond = graph.insert(relation::filter { std::move(condition) });
+        auto&& agg = add_aggregate(graph, min_marked(), argument);
+        in.output() >> cond.input();
+        cond.output() >> agg.input();
+        return agg;
     }
 
     relation::intermediate::join& add_join(
@@ -324,6 +340,139 @@ TEST_F(annotate_extremum_aggregates_test, min_full_outer_join) {
     auto&& right = add_scan(graph, k1, n1);
     auto&& join = add_join(graph, relation::join_kind::full_outer, left.output(), right.output());
     auto&& agg = add_aggregate(graph, min_marked(), k);
+    join.output() >> agg.input();
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_FALSE(early_stop_order_of(agg));
+}
+
+TEST_F(annotate_extremum_aggregates_test, min_nullable_compare) {
+    relation::graph_type graph {};
+    auto&& agg = add_filtered_min(
+            graph,
+            compare(varref(n), constant(0), scalar::comparison_operator::greater),
+            n);
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_EQ(early_stop_order_of(agg), sort_direction::ascendant);
+}
+
+TEST_F(annotate_extremum_aggregates_test, min_nullable_compare_in_conjunction) {
+    relation::graph_type graph {};
+    auto&& agg = add_filtered_min(
+            graph,
+            land(
+                    compare(varref(k), constant(1)),
+                    compare(constant(0), varref(n), scalar::comparison_operator::less)),
+            n);
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_EQ(early_stop_order_of(agg), sort_direction::ascendant);
+}
+
+TEST_F(annotate_extremum_aggregates_test, min_nullable_is_not_null) {
+    relation::graph_type graph {};
+    auto&& agg = add_filtered_min(
+            graph,
+            lnot(scalar::unary { scalar::unary_operator::is_null, varref(n) }),
+            n);
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_EQ(early_stop_order_of(agg), sort_direction::ascendant);
+}
+
+TEST_F(annotate_extremum_aggregates_test, min_nullable_match) {
+    relation::graph_type graph {};
+    auto&& agg = add_filtered_min(
+            graph,
+            scalar::match { scalar::match_operator::like, varref(n), constant(), constant() },
+            n);
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_EQ(early_stop_order_of(agg), sort_direction::ascendant);
+}
+
+TEST_F(annotate_extremum_aggregates_test, min_nullable_compare_in_disjunction) {
+    // the rows with null may pass the other term
+    relation::graph_type graph {};
+    auto&& agg = add_filtered_min(
+            graph,
+            lor(
+                    compare(varref(n), constant(0), scalar::comparison_operator::greater),
+                    compare(varref(k), constant(1))),
+            n);
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_FALSE(early_stop_order_of(agg));
+}
+
+TEST_F(annotate_extremum_aggregates_test, min_nullable_compare_other) {
+    relation::graph_type graph {};
+    auto&& agg = add_filtered_min(
+            graph,
+            compare(varref(k), constant(0), scalar::comparison_operator::greater),
+            n);
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_FALSE(early_stop_order_of(agg));
+}
+
+TEST_F(annotate_extremum_aggregates_test, min_nullable_distinct_from) {
+    // `n IS DISTINCT FROM 0` is true if n is null
+    relation::graph_type graph {};
+    auto&& agg = add_filtered_min(
+            graph,
+            compare(varref(n), constant(0), scalar::comparison_operator::is_distinct_from),
+            n);
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_FALSE(early_stop_order_of(agg));
+}
+
+TEST_F(annotate_extremum_aggregates_test, min_left_outer_join_right_filtered) {
+    // the filter removes the rows padded with nulls
+    relation::graph_type graph {};
+    auto k1 = bindings.stream_variable("k1");
+    auto n1 = bindings.stream_variable("n1");
+    auto&& left = add_scan(graph);
+    auto&& right = add_scan(graph, k1, n1);
+    auto&& join = add_join(graph, relation::join_kind::left_outer, left.output(), right.output());
+    auto&& cond = graph.insert(relation::filter {
+            compare(varref(k1), constant(0), scalar::comparison_operator::greater),
+    });
+    auto&& agg = add_aggregate(graph, min_marked(), k1);
+    join.output() >> cond.input();
+    cond.output() >> agg.input();
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_EQ(early_stop_order_of(agg), sort_direction::ascendant);
+}
+
+TEST_F(annotate_extremum_aggregates_test, min_nullable_is_null) {
+    // `n IS NULL` keeps the rows with null
+    relation::graph_type graph {};
+    auto&& agg = add_filtered_min(
+            graph,
+            scalar::unary { scalar::unary_operator::is_null, varref(n) },
+            n);
+
+    annotate_extremum_aggregates(graph);
+    EXPECT_FALSE(early_stop_order_of(agg));
+}
+
+TEST_F(annotate_extremum_aggregates_test, min_left_outer_join_right_filtered_inside) {
+    // the filter in the right input never removes the rows padded with nulls
+    relation::graph_type graph {};
+    auto k1 = bindings.stream_variable("k1");
+    auto n1 = bindings.stream_variable("n1");
+    auto&& left = add_scan(graph);
+    auto&& right = add_scan(graph, k1, n1);
+    auto&& cond = graph.insert(relation::filter {
+            compare(varref(n1), constant(0), scalar::comparison_operator::greater),
+    });
+    right.output() >> cond.input();
+    auto&& join = add_join(graph, relation::join_kind::left_outer, left.output(), cond.output());
+    auto&& agg = add_aggregate(graph, min_marked(), n1);
     join.output() >> agg.input();
 
     annotate_extremum_aggregates(graph);

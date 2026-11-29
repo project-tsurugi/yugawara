@@ -13,7 +13,8 @@ namespace yugawara::analyzer::details {
  *        `MIN` or `MAX` (see binding::aggregate_function_info::well_known_kind)
  *      - for `MIN`, the argument never becomes null, that is, it comes from a table column which is not nullable,
  *        through the operators which pass the variable as is, and never from the side of outer joins which may be
- *        padded with nulls
+ *        padded with nulls, or a `filter` on the way removes the rows whose argument is null
+ *        (e.g. `c > 0`, `c LIKE '...'`, or `c IS NOT NULL` in the conjunctive condition)
  *
  *      This never checks whether or not the input rows can be provided in the order of the argument:
  *      the succeeding optimizations decide it.
