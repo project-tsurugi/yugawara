@@ -31,6 +31,7 @@
 #include <takatori/util/vector_print_support.h>
 
 #include <yugawara/binding/factory.h>
+#include <yugawara/binding/aggregate_function_info.h>
 
 #include <yugawara/function/declaration.h>
 
@@ -1462,14 +1463,16 @@ TEST_F(rewrite_correlated_subquery_test, aggregate_scalar_require_parameters_def
     });
 
     auto c1 = bindings.stream_variable("c1");
-    auto&& sf = bindings.aggregate_function({
-            aggregate::declaration::minimum_user_function_id + 1,
-            "count",
-            ::takatori::type::int4 {},
-            {
+    auto&& sf = bindings(std::make_shared<binding::aggregate_function_info>(
+            std::make_shared<aggregate::declaration>(aggregate::declaration {
+                    aggregate::declaration::minimum_builtin_function_id + 1,
+                    "count",
                     ::takatori::type::int4 {},
-            },
-    });
+                    {
+                            ::takatori::type::int4 {},
+                    },
+            }),
+            binding::aggregate_function_info::well_known_kind::count));
     auto&& r1 = g.insert(relation::intermediate::aggregate {
             {},
             {

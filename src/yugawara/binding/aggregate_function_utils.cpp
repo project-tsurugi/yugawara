@@ -1,6 +1,8 @@
 #include "aggregate_function_utils.h"
 
-#include <string_view>
+#include <cstddef>
+#include <cstdlib>
+
 #include <takatori/type/decimal.h>
 
 #include <takatori/type/primitive.h>
@@ -12,33 +14,48 @@
 
 namespace yugawara::binding {
 
-aggregate_function_default_kind default_kind_of(::takatori::descriptor::aggregate_function const& function) {
-    using std::string_view_literals::operator ""sv;
-    constexpr std::string_view count_name = "count"sv;
-    constexpr std::string_view count_distinct_name { "count$distinct"sv };
-    static_assert(count_distinct_name.size() == count_name.size() + aggregate::declaration::name_suffix_distinct.size());
-    static_assert(count_distinct_name.find(count_name) == 0);
-    static_assert(count_distinct_name.find(aggregate::declaration::name_suffix_distinct) == count_name.size());
+namespace {
 
-    auto&& decl = unwrap(function).declaration();
-    auto&& name = decl.name();
-
-    // well known COUNT function will return zero.
-    if (name == count_name || name == count_distinct_name) {
-        auto params = decl.parameter_types().size();
-        if (params != 0 && params != 1) {
-            return aggregate_function_default_kind::unknown;
-        }
-        auto return_type = decl.return_type().kind();
-        using type_kind = ::takatori::type::type_kind;
-        if (return_type != type_kind::int4 && return_type != type_kind::int8 && return_type != type_kind::decimal) {
-            return aggregate_function_default_kind::unknown;
-        }
-        return aggregate_function_default_kind::zero;
+/**
+ * @brief returns the default kind of the well-known COUNT function.
+ * @param declaration the function declaration
+ * @param parameters the number of parameters of the function
+ * @return aggregate_function_default_kind::zero if the declaration is consistent with COUNT
+ * @return aggregate_function_default_kind::unknown otherwise
+ */
+aggregate_function_default_kind default_kind_of_count(aggregate::declaration const& declaration, std::size_t parameters) {
+    if (declaration.parameter_types().size() != parameters) {
+        return aggregate_function_default_kind::unknown;
     }
+    using type_kind = ::takatori::type::type_kind;
+    auto return_type = declaration.return_type().kind();
+    if (return_type != type_kind::int4 && return_type != type_kind::int8 && return_type != type_kind::decimal) {
+        return aggregate_function_default_kind::unknown;
+    }
+    return aggregate_function_default_kind::zero;
+}
 
-    // other aggregate functions will return NULL to their default.
-    return aggregate_function_default_kind::null;
+} // namespace
+
+aggregate_function_default_kind default_kind_of(::takatori::descriptor::aggregate_function const& function) {
+    auto&& info = unwrap(function);
+    auto well_known = info.well_known();
+    // NOTE: the functions which are not marked as well-known return NULL as their default, even if they are named "count"
+    if (!well_known) {
+        return aggregate_function_default_kind::null;
+    }
+    using well_known_kind = aggregate_function_info::well_known_kind;
+    switch (*well_known) {
+        case well_known_kind::count_rows:
+            return default_kind_of_count(info.declaration(), 0);
+        case well_known_kind::count:
+        case well_known_kind::count_distinct:
+            return default_kind_of_count(info.declaration(), 1);
+        case well_known_kind::min:
+        case well_known_kind::max:
+            return aggregate_function_default_kind::null;
+    }
+    std::abort();
 }
 
 std::unique_ptr<takatori::scalar::immediate> default_value_of(takatori::descriptor::aggregate_function const& function) {
