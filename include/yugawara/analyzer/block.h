@@ -208,6 +208,26 @@ private:
 
     void disconnect(::takatori::relation::expression::input_port_type const& port) const noexcept;
     void disconnect(::takatori::relation::expression::output_port_type const& port) const noexcept;
+
+    /**
+     * @brief clears the upstream entries that refer to the given block.
+     * @details Two blocks can be connected through more than one pair of ports, so this keeps the entries
+     *      that still represent such connections: an entry is kept only if its input port is still connected
+     *      to the given block, and the given block also has the corresponding downstream entry.
+     *      Keeping the entries only in pairs ensures that the given block will clear the remaining ones later.
+     * @param upstream the upstream block to forget
+     */
+    void forget_upstream(block const& upstream) const noexcept;
+
+    /**
+     * @brief clears the downstream entries that refer to the given block.
+     * @details Two blocks can be connected through more than one pair of ports, so this keeps the entries
+     *      that still represent such connections: an entry is kept only if its output port is still connected
+     *      to the given block, and the given block also has the corresponding upstream entry.
+     *      Keeping the entries only in pairs ensures that the given block will clear the remaining ones later.
+     * @param downstream the downstream block to forget
+     */
+    void forget_downstream(block const& downstream) const noexcept;
 };
 
 } // namespace yugawara::analyzer

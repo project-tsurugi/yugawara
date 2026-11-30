@@ -1,6 +1,7 @@
 #include <yugawara/analyzer/block.h>
 
 #include <algorithm>
+#include <utility>
 
 #include <takatori/util/assertion.h>
 #include <takatori/util/exception.h>
@@ -258,27 +259,59 @@ void block::connect(
 
 void block::disconnect(::takatori::relation::expression::input_port_type const& port) const noexcept {
     BOOST_ASSERT(std::addressof(port.owner()) == front_); // NOLINT
-    if (port.index() < upstreams_.size() && !port.opposite()) {
-        auto&& entry = upstreams_[port.index()];
-        if (entry != nullptr) {
-            auto&& opposite_entry = entry->downstreams_[port.opposite()->index()];
-            BOOST_ASSERT(opposite_entry == this); // NOLINT
-            entry = nullptr;
-            opposite_entry = nullptr;
+    if (port.index() < upstreams_.size()) {
+        if (auto* upstream = std::exchange(upstreams_[port.index()], nullptr); upstream != nullptr) {
+            upstream->forget_downstream(*this);
         }
     }
 }
 
 void block::disconnect(::takatori::relation::expression::output_port_type const& port) const noexcept {
     BOOST_ASSERT(std::addressof(port.owner()) == back_); // NOLINT
-    if (port.index() < downstreams_.size() && !port.opposite()) {
-        auto&& entry = downstreams_[port.index()];
-        if (entry != nullptr) {
-            auto&& opposite_entry = entry->upstreams_[port.opposite()->index()];
-            BOOST_ASSERT(opposite_entry == this); // NOLINT
-            entry = nullptr;
-            opposite_entry = nullptr;
+    if (port.index() < downstreams_.size()) {
+        if (auto* downstream = std::exchange(downstreams_[port.index()], nullptr); downstream != nullptr) {
+            downstream->forget_upstream(*this);
         }
+    }
+}
+
+void block::forget_upstream(block const& upstream) const noexcept {
+    auto&& ports = front_->input_ports();
+    for (std::size_t index = 0, size = upstreams_.size(); index < size; ++index) {
+        auto&& entry = upstreams_[index];
+        if (entry != std::addressof(upstream)) {
+            continue;
+        }
+        if (index < ports.size()) {
+            if (auto opposite = ports[index].opposite();
+                    opposite
+                    && std::addressof(opposite->owner()) == upstream.back_
+                    && opposite->index() < upstream.downstreams_.size()
+                    && upstream.downstreams_[opposite->index()] == this) {
+                continue;
+            }
+        }
+        entry = nullptr;
+    }
+}
+
+void block::forget_downstream(block const& downstream) const noexcept {
+    auto&& ports = back_->output_ports();
+    for (std::size_t index = 0, size = downstreams_.size(); index < size; ++index) {
+        auto&& entry = downstreams_[index];
+        if (entry != std::addressof(downstream)) {
+            continue;
+        }
+        if (index < ports.size()) {
+            if (auto opposite = ports[index].opposite();
+                    opposite
+                    && std::addressof(opposite->owner()) == downstream.front_
+                    && opposite->index() < downstream.upstreams_.size()
+                    && downstream.upstreams_[opposite->index()] == this) {
+                continue;
+            }
+        }
+        entry = nullptr;
     }
 }
 
