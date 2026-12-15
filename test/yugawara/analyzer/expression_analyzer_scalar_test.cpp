@@ -1727,6 +1727,26 @@ TEST_F(expression_analyzer_scalar_test, function_call) {
     EXPECT_TRUE(ok());
 }
 
+TEST_F(expression_analyzer_scalar_test, function_call_deterministic) {
+    auto f = bindings.function({
+            function::declaration::minimum_user_function_id + 100,
+            "testing",
+            t::int4 {},
+            {},
+            {
+                    function::function_feature::scalar_function,
+                    function::function_feature::deterministic,
+            },
+    });
+    s::function_call expr {
+            f,
+            {},
+    };
+    auto r = analyzer.resolve(expr, true, repo);
+    EXPECT_EQ(*r, t::int4());
+    EXPECT_TRUE(ok());
+}
+
 TEST_F(expression_analyzer_scalar_test, function_call_inconsistent) {
     auto f = bindings.function({
             function::declaration::minimum_user_function_id + 100,

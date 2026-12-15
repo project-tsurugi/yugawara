@@ -29,6 +29,30 @@ TEST_F(function_declaration_test, simple) {
     EXPECT_EQ(d.features(), (function_feature_set { function_feature::scalar_function }));
 }
 
+TEST_F(function_declaration_test, deterministic) {
+    declaration d {
+            1,
+            "f",
+            t::int4(),
+            {},
+            { function_feature::scalar_function, function_feature::deterministic },
+    };
+
+    EXPECT_TRUE(d.features().contains(function_feature::scalar_function));
+    EXPECT_TRUE(d.features().contains(function_feature::deterministic));
+}
+
+TEST_F(function_declaration_test, non_deterministic_by_default) {
+    declaration d {
+            1,
+            "f",
+            t::int4(),
+            {},
+    };
+
+    EXPECT_FALSE(d.features().contains(function_feature::deterministic));
+}
+
 TEST_F(function_declaration_test, output) {
     declaration d {
             1,
