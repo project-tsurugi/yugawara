@@ -8,6 +8,7 @@
 #include <takatori/relation/intermediate/join.h>
 
 #include <takatori/util/downcast.h>
+#include <takatori/util/stack_guard.h>
 
 #include <yugawara/binding/extract.h>
 
@@ -209,6 +210,7 @@ std::unique_ptr<::takatori::scalar::expression> append_hints(
 void collect_conjunctive_hints(
         ::takatori::scalar::expression const& expr,
         std::vector<std::unique_ptr<::takatori::scalar::expression>>& results) {
+    ::takatori::util::check_stack_guard();
     if (expr.kind() == ::takatori::scalar::binary::tag) {
         auto&& binary = unsafe_downcast<::takatori::scalar::binary>(expr);
         if (binary.operator_kind() == ::takatori::scalar::binary_operator::conditional_and) {

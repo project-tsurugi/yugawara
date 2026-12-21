@@ -1,5 +1,9 @@
 #pragma once
 
+#include <cstddef>
+#include <functional>
+#include <memory>
+
 #include <takatori/type/primitive.h>
 
 #include <takatori/value/primitive.h>
@@ -209,6 +213,35 @@ void dump(T const& object, std::ostream& out) {
         std::make_shared<analyzer::expression_mapping>(),
     };
     scanner(object, printer);
+}
+
+/**
+ * @brief returns a deep left-leaning chain of the binary operator: ((leaf OP leaf) OP leaf) OP ...
+ * @param op the binary operator
+ * @param depth the number of the binary operators
+ * @param leaf the factory of the leaves
+ * @return the chain
+ * @see destroy_chain()
+ */
+inline std::unique_ptr<scalar::expression> deep_chain(
+        scalar::binary_operator op,
+        std::size_t depth,
+        std::function<std::unique_ptr<scalar::expression>()> const& leaf) {
+    std::unique_ptr<scalar::expression> result = leaf();
+    for (std::size_t i = 0; i < depth; ++i) {
+        result = std::make_unique<scalar::binary>(op, std::move(result), leaf());
+    }
+    return result;
+}
+
+/**
+ * @brief destroys the chain created by deep_chain(), without deep recursion.
+ * @param chain the chain
+ */
+inline void destroy_chain(std::unique_ptr<scalar::expression> chain) {
+    while (chain && chain->kind() == scalar::binary::tag) {
+        chain = ::takatori::util::unsafe_downcast<scalar::binary>(*chain).release_left();
+    }
 }
 
 } // namespace yugawara::testing

@@ -6,6 +6,7 @@
 
 #include <takatori/util/assertion.h>
 #include <takatori/util/downcast.h>
+#include <takatori/util/stack_guard.h>
 
 namespace yugawara::analyzer::details {
 
@@ -63,6 +64,7 @@ private:
     std::vector<std::unique_ptr<scalar::expression>> terms_ {};
 
     bool consume(scalar::expression& expr) {
+        ::takatori::util::check_stack_guard();
         if (!is_conjunction(expr)) {
             return false;
         }

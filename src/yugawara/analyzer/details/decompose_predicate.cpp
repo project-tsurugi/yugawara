@@ -2,6 +2,7 @@
 
 #include <takatori/scalar/binary.h>
 #include <takatori/util/downcast.h>
+#include <takatori/util/stack_guard.h>
 
 namespace yugawara::analyzer::details {
 
@@ -18,6 +19,7 @@ public:
     {}
 
     bool consume(scalar::expression& expr) {
+        ::takatori::util::check_stack_guard();
         // find (A AND B)
         if (expr.kind() != scalar::binary::tag) {
             return false;

@@ -1,6 +1,11 @@
 #include <yugawara/analyzer/details/decompose_filter.h>
 
+#include <cstddef>
+#include <memory>
+
 #include <gtest/gtest.h>
+
+#include <takatori/util/stack_guard.h>
 
 #include <takatori/relation/scan.h>
 #include <takatori/relation/filter.h>
@@ -330,6 +335,32 @@ TEST_F(decompose_filter_test, multiple_filters) {
     EXPECT_EQ(f5.condition(), compare(varref { c2 }, constant(12), scalar::comparison_operator::less));
 
     EXPECT_GT(f5.output(), ro.input());
+}
+
+TEST_F(decompose_filter_test, stack_guard) {
+    if (!::takatori::util::run_with_stack_guard([] { return ::takatori::util::is_stack_guard_active(); })) {
+        GTEST_SKIP() << "the stack guard is disabled (ENABLE_STACK_GUARD=OFF)";
+    }
+    relation::graph_type r;
+    auto c0 = bindings.stream_variable("c0");
+    auto& r0 = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, c0 },
+            },
+    });
+    auto& r1 = r.insert(relation::filter {
+            deep_chain(scalar::binary_operator::conditional_and, 50'000, [] { return std::make_unique<::takatori::scalar::immediate>(::takatori::value::boolean { true }, ::takatori::type::boolean {}); }),
+    });
+    auto& ro = r.insert(relation::emit {
+            c0,
+    });
+    r0.output() >> r1.input();
+    r1.output() >> ro.input();
+    EXPECT_THROW(
+            ::takatori::util::run_with_stack_guard([&] { decompose_filter(r); }, 256UL * 1024UL, 64UL * 1024UL),
+            ::takatori::util::stack_guard_error);
+    destroy_chain(r1.release_condition());
 }
 
 } // namespace yugawara::analyzer::details

@@ -1,6 +1,12 @@
 #include <yugawara/analyzer/expression_analyzer.h>
 
+#include <cstddef>
+#include <memory>
+
 #include <gtest/gtest.h>
+
+#include <takatori/util/stack_guard.h>
+#include <yugawara/testing/utils.h>
 
 #include <takatori/document/basic_document.h>
 #include <takatori/document/region.h>
@@ -2059,6 +2065,19 @@ TEST_F(expression_analyzer_scalar_test, extension_quantified_compare_invalid) {
     auto r = analyzer.resolve(expr, true, repo);
     EXPECT_EQ(*r, t::boolean());
     EXPECT_TRUE(find(expr.left(), code::inconsistent_type)) << ::takatori::util::print_support { analyzer.diagnostics() };
+}
+
+TEST_F(expression_analyzer_scalar_test, stack_guard) {
+    if (!::takatori::util::run_with_stack_guard([] { return ::takatori::util::is_stack_guard_active(); })) {
+        GTEST_SKIP() << "the stack guard is disabled (ENABLE_STACK_GUARD=OFF)";
+    }
+    auto expr = ::yugawara::testing::deep_chain(s::binary_operator::add, 50'000, [] {
+        return std::make_unique<s::immediate>(v::int4 { 1 }, t::int4 {});
+    });
+    EXPECT_THROW(
+            ::takatori::util::run_with_stack_guard([&] { return analyzer.resolve(*expr, true, repo); }, 256UL * 1024UL, 64UL * 1024UL),
+            ::takatori::util::stack_guard_error);
+    ::yugawara::testing::destroy_chain(std::move(expr));
 }
 
 } // namespace yugawara::analyzer

@@ -10,6 +10,7 @@
 #include "quantification.h"
 
 #include <takatori/util/callback.h>
+#include <takatori/util/stack_guard.h>
 
 namespace yugawara::variable {
 
@@ -19,6 +20,7 @@ namespace impl {
 /// @private
 template<class Callback, class E, class... Args>
 inline auto dispatch_predicate(Callback&& callback, E&& object, Args&&... args) {
+    ::takatori::util::check_stack_guard();
     using ::takatori::util::polymorphic_callback;
     switch (object.kind()) {
         case comparison::tag: return polymorphic_callback<comparison>(std::forward<Callback>(callback), std::forward<E>(object), std::forward<Args>(args)...);

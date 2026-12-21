@@ -1,6 +1,12 @@
 #include <yugawara/analyzer/details/decompose_projections.h>
 
+#include <cstddef>
+#include <memory>
+
 #include <gtest/gtest.h>
+
+#include <takatori/util/stack_guard.h>
+#include <yugawara/analyzer/details/decompose_predicate.h>
 
 #include <takatori/relation/scan.h>
 #include <takatori/relation/project.h>
@@ -127,6 +133,19 @@ TEST_F(decompose_predicate_test, decompose) {
     ASSERT_EQ(p2.columns().size(), 1);
     EXPECT_EQ(p2.columns()[0].variable(), x2);
     EXPECT_EQ(p2.columns()[0].value(), constant(2));
+}
+
+TEST_F(decompose_predicate_test, stack_guard) {
+    if (!::takatori::util::run_with_stack_guard([] { return ::takatori::util::is_stack_guard_active(); })) {
+        GTEST_SKIP() << "the stack guard is disabled (ENABLE_STACK_GUARD=OFF)";
+    }
+    auto condition = deep_chain(scalar::binary_operator::conditional_and, 50'000, [] { return std::make_unique<::takatori::scalar::immediate>(::takatori::value::boolean { true }, ::takatori::type::boolean {}); });
+    EXPECT_THROW(
+            ::takatori::util::run_with_stack_guard([&] {
+                decompose_predicate(*condition, [](::takatori::util::ownership_reference<scalar::expression>&&) {});
+            }, 256UL * 1024UL, 64UL * 1024UL),
+            ::takatori::util::stack_guard_error);
+    destroy_chain(std::move(condition));
 }
 
 } // namespace yugawara::analyzer::details

@@ -1,6 +1,11 @@
 #include <yugawara/analyzer/details/decompose_disjunction_range.h>
 
+#include <cstddef>
+#include <memory>
+
 #include <gtest/gtest.h>
+
+#include <takatori/util/stack_guard.h>
 
 #include <takatori/relation/scan.h>
 #include <takatori/relation/filter.h>
@@ -867,6 +872,42 @@ TEST_F(decompose_disjunction_range_test, join_without_condition) {
     apply(r);
 
     EXPECT_FALSE(g.join.condition());
+}
+
+TEST_F(decompose_disjunction_range_test, stack_guard) {
+    if (!::takatori::util::run_with_stack_guard([] { return ::takatori::util::is_stack_guard_active(); })) {
+        GTEST_SKIP() << "the stack guard is disabled (ENABLE_STACK_GUARD=OFF)";
+    }
+    relation::graph_type r;
+    auto c0 = bindings.stream_variable("c0");
+    auto d0 = bindings.stream_variable("d0");
+    auto& r0 = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, c0 },
+            },
+    });
+    auto& r1 = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, d0 },
+            },
+    });
+    auto& r2 = r.insert(relation::intermediate::join {
+            relation::join_kind::inner,
+            deep_chain(scalar::binary_operator::conditional_and, 50'000, [] { return std::make_unique<::takatori::scalar::immediate>(::takatori::value::boolean { true }, ::takatori::type::boolean {}); }),
+    });
+    auto& ro = r.insert(relation::emit {
+            c0,
+            d0,
+    });
+    r0.output() >> r2.left();
+    r1.output() >> r2.right();
+    r2.output() >> ro.input();
+    EXPECT_THROW(
+            ::takatori::util::run_with_stack_guard([&] { decompose_disjunction_range(r); }, 256UL * 1024UL, 64UL * 1024UL),
+            ::takatori::util::stack_guard_error);
+    destroy_chain(r2.release_condition());
 }
 
 } // namespace yugawara::analyzer::details
