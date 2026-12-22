@@ -11,7 +11,7 @@
 #include <tsl/hopscotch_set.h>
 
 #include <takatori/relation/expression_kind.h>
-#include <takatori/scalar/binary.h>
+#include <takatori/scalar/binary_operator.h>
 #include <takatori/scalar/walk.h>
 #include <takatori/relation/intermediate/dispatch.h>
 
@@ -19,6 +19,7 @@
 #include <takatori/util/downcast.h>
 #include <takatori/util/string_builder.h>
 
+#include <yugawara/analyzer/balanced_binary.h>
 #include <yugawara/extension/relation/fence.h>
 
 #include "boolean_constants.h"
@@ -180,18 +181,13 @@ void append(term_list& terms, term_list others) {
  * @return empty if there are no terms
  */
 [[nodiscard]] std::unique_ptr<scalar::expression> make_conjunction(term_list terms) {
-    std::unique_ptr<scalar::expression> result {};
+    std::vector<std::unique_ptr<scalar::expression>> operands {};
+    operands.reserve(terms.size());
     for (auto&& element : terms) {
-        if (result) {
-            result = std::make_unique<scalar::binary>(
-                    scalar::binary_operator::conditional_and,
-                    std::move(result),
-                    element.release());
-        } else {
-            result = element.release();
-        }
+        operands.emplace_back(element.release());
     }
-    return result;
+    // NOTE: the number of terms is not limited by the depth of the original condition
+    return make_balanced_binary(scalar::binary_operator::conditional_and, std::move(operands));
 }
 
 // NOTE: avoid error of Boost polymorphic_allocator, this is equivalent to std::pair

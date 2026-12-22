@@ -36,6 +36,7 @@
 
 #include <takatori/util/downcast.h>
 
+#include <yugawara/analyzer/balanced_binary.h>
 #include <yugawara/binding/factory.h>
 #include <yugawara/extension/relation/fence.h>
 #include <yugawara/type/repository.h>
@@ -3785,6 +3786,56 @@ TEST_F(push_down_filters_test, project_terms_order_no_locations) {
     EXPECT_EQ(f0.condition().kind(), scalar::function_call::tag);
     auto&& f1 = next<relation::filter>(f0.output());
     EXPECT_EQ(f1.condition(), compare(varref(x0), constant(0)));
+}
+
+TEST_F(push_down_filters_test, join_relation_inner_many_terms) {
+    /*
+     * scan:rl -\
+     *           join_relation(inner on:(l0=r0 or l0=0) and (l0=r0 or l0=1) and ...):rj - ...
+     * scan:rr -/
+     * => keep the order of terms, and the depth of condition must not be proportional to the number of them
+     */
+    constexpr int count = 100;
+    relation::graph_type r;
+    auto cl0 = bindings.stream_variable("cl0");
+    auto cr0 = bindings.stream_variable("cr0");
+    auto&& rl = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, cl0 },
+            },
+    });
+    auto&& rr = r.insert(relation::scan {
+            bindings(*i1),
+            {
+                    { t1c0, cr0 },
+            },
+    });
+    auto term = [&](int index) {
+        return lor(compare(cl0, cr0), compare(varref(cl0), constant(index)));
+    };
+    std::vector<std::unique_ptr<scalar::expression>> operands {};
+    for (int i = 0; i < count; ++i) {
+        operands.emplace_back(::takatori::util::clone_unique(term(i)));
+    }
+    auto&& rj = r.insert(relation::intermediate::join {
+            relation::join_kind::inner,
+            make_balanced_binary(scalar::binary_operator::conditional_and, std::move(operands)),
+    });
+    rl.output() >> rj.left();
+    rr.output() >> rj.right();
+
+    connect(rj.output());
+    apply(r);
+
+    ASSERT_TRUE(rj.condition());
+    auto terms = connected_terms(*rj.condition(), scalar::binary_operator::conditional_and);
+    ASSERT_EQ(terms.size(), count);
+    for (int i = 0; i < count; ++i) {
+        EXPECT_EQ(*terms[i], term(i));
+    }
+    // NOTE: just a loose limit, which is much less than the number of terms
+    EXPECT_LE(depth_of(*rj.condition(), scalar::binary_operator::conditional_and), 20);
 }
 
 } // namespace yugawara::analyzer::details
