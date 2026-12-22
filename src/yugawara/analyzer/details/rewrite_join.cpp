@@ -1,11 +1,12 @@
 #include "rewrite_join.h"
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
 
-#include <takatori/scalar/binary.h>
+#include <takatori/scalar/binary_operator.h>
 
 #include <takatori/relation/scan.h>
 #include <takatori/relation/join_scan.h>
@@ -18,6 +19,7 @@
 #include <takatori/util/downcast.h>
 #include <takatori/util/optional_ptr.h>
 
+#include <yugawara/analyzer/balanced_binary.h>
 #include <yugawara/binding/factory.h>
 #include <yugawara/storage/provider.h>
 
@@ -379,28 +381,22 @@ private:
      * The orphaned filters (and the orphaned scan) will be removed in install().
      */
     void merge_filters(expression_ref condition, sequence_view<relation::filter*> filters) {
-        std::unique_ptr<scalar::expression> result;
+        std::vector<std::unique_ptr<scalar::expression>> terms {};
+        terms.reserve(filters.size() + 1);
         if (auto&& current = condition.find();
                 current
                 && current != boolean_expression(true)) {
-            result = condition.exchange({});
+            terms.emplace_back(condition.exchange({}));
         }
         for (auto* filter : filters) {
             if (filter->condition() != boolean_expression(true)) {
-                if (result) {
-                    result = std::make_unique<scalar::binary>(
-                            scalar::binary_operator::conditional_and,
-                            std::move(result),
-                            filter->release_condition());
-                } else {
-                    result = filter->release_condition();
-                }
+                terms.emplace_back(filter->release_condition());
             }
             // NOTE: orphaned filter operator will be removed later
             filter->input().disconnect_all();
             filter->output().disconnect_all();
         }
-        condition = std::move(result);
+        condition = make_balanced_binary(scalar::binary_operator::conditional_and, std::move(terms));
     }
 };
 

@@ -1,5 +1,8 @@
 #include <yugawara/analyzer/details/rewrite_join.h>
 
+#include <algorithm>
+#include <memory>
+
 #include <gtest/gtest.h>
 
 #include <takatori/relation/graph.h>
@@ -1768,5 +1771,67 @@ TEST_F(rewrite_join_test, fence) {
     EXPECT_GT(inr.output(), f.input());
 }
 
+
+TEST_F(rewrite_join_test, indirect_rest_many_filters) {
+    // the depth of condition must not be proportional to the number of filters
+    constexpr int count = 100;
+    relation::graph_type r;
+    auto cl0 = bindings.stream_variable("cl0");
+    auto&& inl = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { bindings(t0c0), cl0 },
+            },
+    });
+    auto cr0 = bindings.stream_variable("cr0");
+    auto cr1 = bindings.stream_variable("cr1");
+    auto&& inr = r.insert(relation::scan {
+            bindings(*i1),
+            {
+                    { bindings(t1c0), cr0 },
+                    { bindings(t1c1), cr1 },
+            },
+    });
+    auto&& join = r.insert(relation::intermediate::join {
+            relation::join_kind::inner,
+            compare(cl0, cr0),
+    });
+    auto&& out = r.insert(relation::emit { cl0, cr0 });
+
+    auto term = [&](int index) {
+        return compare(varref(cr1), constant(index), comparison_operator::not_equal);
+    };
+    auto* upstream = std::addressof(inr.output());
+    for (int i = 0; i < count; ++i) {
+        auto&& filter = r.insert(relation::filter { term(i) });
+        *upstream >> filter.input();
+        upstream = std::addressof(filter.output());
+    }
+    inl.output() >> join.left();
+    *upstream >> join.right();
+    join.output() >> out.input();
+
+    storages.add_index(storage::index {
+            t1,
+            "x0",
+            {
+                    t1->columns()[0],
+            },
+    });
+    apply(r);
+
+    ASSERT_EQ(r.size(), 3);
+    auto&& result = next<relation::join_find>(out.input());
+    ASSERT_TRUE(result.condition());
+
+    auto terms = connected_terms(*result.condition(), scalar::binary_operator::conditional_and);
+    ASSERT_EQ(terms.size(), count);
+    for (int i = 0; i < count; ++i) {
+        // NOTE: the order of filters is not a contract
+        EXPECT_TRUE(std::any_of(terms.begin(), terms.end(), [&](auto const* expr) { return *expr == term(i); })) << i;
+    }
+    // NOTE: just a loose limit, which is much less than the number of terms
+    EXPECT_LE(depth_of(*result.condition(), scalar::binary_operator::conditional_and), 20);
+}
 
 } // namespace yugawara::analyzer::details
