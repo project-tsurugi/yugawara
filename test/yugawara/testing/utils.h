@@ -1,8 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include <takatori/type/primitive.h>
 
@@ -242,6 +244,53 @@ inline void destroy_chain(std::unique_ptr<scalar::expression> chain) {
     while (chain && chain->kind() == scalar::binary::tag) {
         chain = ::takatori::util::unsafe_downcast<scalar::binary>(*chain).release_left();
     }
+}
+
+/// @private
+inline void connected_terms(
+        scalar::expression const& expr,
+        scalar::binary_operator op,
+        std::vector<scalar::expression const*>& results) {
+    if (expr.kind() == scalar::binary::tag) {
+        auto&& binary = downcast<scalar::binary>(expr);
+        if (binary.operator_kind() == op) {
+            connected_terms(binary.left(), op, results);
+            connected_terms(binary.right(), op, results);
+            return;
+        }
+    }
+    results.emplace_back(std::addressof(expr));
+}
+
+/**
+ * @brief returns the terms connected by the binary operator, from left to right.
+ * @param expr the target expression
+ * @param op the binary operator
+ * @return the terms, or only the expression itself if it is not connected by the operator
+ */
+inline std::vector<scalar::expression const*> connected_terms(
+        scalar::expression const& expr,
+        scalar::binary_operator op) {
+    std::vector<scalar::expression const*> results {};
+    connected_terms(expr, op, results);
+    return results;
+}
+
+/**
+ * @brief returns the maximum number of the levels of the binary operator over the terms connected by it.
+ * @param expr the target expression
+ * @param op the binary operator
+ * @return the number of levels, or 0 if the expression is not connected by the operator
+ * @see connected_terms()
+ */
+inline std::size_t depth_of(scalar::expression const& expr, scalar::binary_operator op) {
+    if (expr.kind() == scalar::binary::tag) {
+        auto&& binary = downcast<scalar::binary>(expr);
+        if (binary.operator_kind() == op) {
+            return 1 + std::max(depth_of(binary.left(), op), depth_of(binary.right(), op));
+        }
+    }
+    return 0;
 }
 
 } // namespace yugawara::testing

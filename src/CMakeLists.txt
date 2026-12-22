@@ -93,6 +93,7 @@ add_library(yugawara
     yugawara/analyzer/variable_mapping.cpp
     yugawara/analyzer/variable_resolution.cpp
     yugawara/analyzer/expression_analyzer.cpp
+    yugawara/analyzer/balanced_binary.cpp
     yugawara/analyzer/block.cpp
     yugawara/analyzer/block_algorithm.cpp
     yugawara/analyzer/block_builder.cpp
