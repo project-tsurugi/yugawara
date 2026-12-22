@@ -1,5 +1,8 @@
 #include <yugawara/analyzer/details/collect_exchange_steps.h>
 
+#include <memory>
+#include <vector>
+
 #include <gtest/gtest.h>
 
 #include <takatori/type/primitive.h>
@@ -3652,6 +3655,77 @@ TEST_F(collect_exchange_steps_test, aggregate_extremum_ordered_forward_disabled)
     auto&& r3 = next<offer>(g.scan.output());
     resolve<plan::aggregate>(r3.destination());
     EXPECT_EQ(p.size(), 1);
+}
+
+TEST_F(collect_exchange_steps_test, join_cogroup_many_keys) {
+    /*
+     * scan:r0 -\
+     *           join_relation:r2 - emit:r3
+     * scan:r1 -/
+     * the depth of condition must not be proportional to the number of keys
+     */
+    constexpr std::size_t count = 100;
+    relation::graph_type r;
+    auto c0 = bindings.stream_variable("c0");
+    auto c1 = bindings.stream_variable("c1");
+    auto c2 = bindings.stream_variable("c2");
+    auto c3 = bindings.stream_variable("c3");
+    auto& r0 = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, c0 },
+                    { t0c1, c1 },
+            },
+    });
+    auto& r1 = r.insert(relation::scan {
+            bindings(*i1),
+            {
+                    { t1c0, c2 },
+                    { t1c1, c3 },
+            },
+    });
+    auto rest = compare(c1, c3, scalar::comparison_operator::less);
+    auto& r2 = r.insert(relation::intermediate::join {
+            relation::join_kind::inner,
+            ::takatori::util::clone_unique(rest),
+    });
+    auto endpoint = [&] {
+        std::vector<relation::intermediate::join::key> keys {};
+        keys.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            // c0 = c2 and c1 = c3 and c0 = c2 and ...
+            keys.emplace_back(i % 2 == 0 ? c2 : c3, std::make_unique<varref>(i % 2 == 0 ? c0 : c1), semantics::ternary);
+        }
+        return relation::intermediate::join::endpoint {
+                std::move(keys),
+                relation::endpoint_kind::prefixed_inclusive,
+        };
+    };
+    r2.lower() = endpoint();
+    r2.upper() = endpoint();
+    auto& r3 = r.insert(relation::emit {
+            c1,
+            c3,
+    });
+    r0.output() >> r2.left();
+    r1.output() >> r2.right();
+    r2.output() >> r3.input();
+
+    details::step_plan_builder_options options;
+    options.add(r2, join_strategy::cogroup);
+    plan::graph_type p;
+    details::collect_exchange_steps(r, p, options);
+
+    auto&& join = next<relation::step::join>(r3.input());
+    ASSERT_TRUE(join.condition());
+    auto terms = connected_terms(*join.condition(), scalar::binary_operator::conditional_and);
+    ASSERT_EQ(terms.size(), count + 1);
+    EXPECT_EQ(*terms[0], rest);
+    for (std::size_t i = 0; i < count; ++i) {
+        EXPECT_EQ(*terms[i + 1], i % 2 == 0 ? compare(c0, c2) : compare(c1, c3)) << i;
+    }
+    // NOTE: just a loose limit, which is much less than the number of terms
+    EXPECT_LE(depth_of(*join.condition(), scalar::binary_operator::conditional_and), 20);
 }
 
 } // namespace yugawara::analyzer::details

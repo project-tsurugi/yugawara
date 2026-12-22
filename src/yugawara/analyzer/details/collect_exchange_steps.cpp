@@ -3,12 +3,13 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include <tsl/hopscotch_map.h>
 #include <tsl/hopscotch_set.h>
 
 #include <takatori/scalar/variable_reference.h>
-#include <takatori/scalar/binary.h>
+#include <takatori/scalar/binary_operator.h>
 #include <takatori/scalar/compare.h>
 
 #include <takatori/relation/emit.h>
@@ -37,6 +38,7 @@
 #include <takatori/util/optional_ptr.h>
 #include <takatori/util/string_builder.h>
 
+#include <yugawara/analyzer/balanced_binary.h>
 #include <yugawara/binding/factory.h>
 #include <yugawara/extension/relation/fence.h>
 
@@ -335,24 +337,20 @@ private:
         left_group_keys.reserve(keys.size());
         right_group_keys.reserve(keys.size());
 
-        auto condition = expr.release_condition();
+        std::vector<std::unique_ptr<::takatori::scalar::expression>> terms {};
+        terms.reserve(keys.size() + 1);
+        if (auto condition = expr.release_condition()) {
+            terms.emplace_back(std::move(condition));
+        }
         for (auto&& key : keys) {
             auto&& left = *extract_if_variable_ref(key.value());
             auto&& right = key.variable();
             if (key.semantics() == ::takatori::relation::comparison_semantics_kind::ternary) {
                 // repair NULL-aware comparison
-                auto cmp = std::make_unique<::takatori::scalar::compare>(
+                terms.emplace_back(std::make_unique<::takatori::scalar::compare>(
                         ::takatori::scalar::comparison_operator::equal,
                         std::make_unique<::takatori::scalar::variable_reference>(left),
-                        std::make_unique<::takatori::scalar::variable_reference>(right));
-                if (condition == nullptr) {
-                    condition = std::move(cmp);
-                } else {
-                    condition = std::make_unique<::takatori::scalar::binary>(
-                            ::takatori::scalar::binary_operator::conditional_and,
-                            std::move(condition),
-                            std::move(cmp));
-                }
+                        std::make_unique<::takatori::scalar::variable_reference>(right)));
             }
             left_group_keys.emplace_back(std::move(left));
             right_group_keys.emplace_back(std::move(right));
@@ -387,7 +385,7 @@ private:
         auto&& take = add<relation::step::take_cogroup>(std::move(groups));
         auto&& replacement = add<relation::step::join>(
                 expr.operator_kind(),
-                std::move(condition));
+                make_balanced_binary(::takatori::scalar::binary_operator::conditional_and, std::move(terms)));
         take.output() >> replacement.input();
 
         migrate(expr.left(), left_offer.input());
