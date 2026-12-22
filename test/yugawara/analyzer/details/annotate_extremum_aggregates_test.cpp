@@ -1,6 +1,11 @@
 #include <yugawara/analyzer/details/annotate_extremum_aggregates.h>
 
+#include <cstddef>
+#include <memory>
+
 #include <gtest/gtest.h>
+
+#include <takatori/util/stack_guard.h>
 
 #include <takatori/type/primitive.h>
 
@@ -501,6 +506,30 @@ TEST_F(annotate_extremum_aggregates_test, min_left_outer_join_right_filtered_ins
 
     annotate_extremum_aggregates(graph);
     EXPECT_FALSE(early_stop_order_of(agg));
+}
+
+TEST_F(annotate_extremum_aggregates_test, stack_guard) {
+    if (!::takatori::util::run_with_stack_guard([] { return ::takatori::util::is_stack_guard_active(); })) {
+        GTEST_SKIP() << "the stack guard is disabled (ENABLE_STACK_GUARD=OFF)";
+    }
+    /*
+     * scan -\
+     *        join -\
+     * scan -/       join - ... - aggregate[MIN(k)]
+     *        scan -/
+     * NOTE: this uses joins because compilers may optimize the recursion on the operators with a single input
+     */
+    relation::graph_type graph {};
+    auto* upstream = std::addressof(add_scan(graph).output());
+    for (std::size_t i = 0; i < 50'000; ++i) {
+        auto&& right = add_scan(graph, bindings.stream_variable(), bindings.stream_variable());
+        upstream = std::addressof(add_join(graph, relation::join_kind::inner, *upstream, right.output()).output());
+    }
+    auto&& agg = add_aggregate(graph, min_marked(), k);
+    *upstream >> agg.input();
+    EXPECT_THROW(
+            ::takatori::util::run_with_stack_guard([&] { annotate_extremum_aggregates(graph); }, 256UL * 1024UL, 64UL * 1024UL),
+            ::takatori::util::stack_guard_error);
 }
 
 } // namespace yugawara::analyzer::details

@@ -25,6 +25,7 @@
 #include <takatori/util/downcast.h>
 #include <takatori/util/optional_ptr.h>
 #include <takatori/util/ownership_reference.h>
+#include <takatori/util/stack_guard.h>
 
 #include <yugawara/binding/aggregate_function_info.h>
 #include <yugawara/binding/extract.h>
@@ -182,6 +183,7 @@ bool rejects_null(relation::filter& expr, descriptor::variable const& variable) 
 bool never_becomes_null(
         relation::expression::input_port_type& input,
         descriptor::variable const& variable) {
+    ::takatori::util::check_stack_guard();
     auto upstream = input.opposite();
     if (!upstream) {
         return false;
