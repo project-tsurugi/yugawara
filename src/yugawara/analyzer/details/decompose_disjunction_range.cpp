@@ -10,6 +10,7 @@
 #include <takatori/util/downcast.h>
 #include <takatori/util/stack_guard.h>
 
+#include <yugawara/analyzer/balanced_binary.h>
 #include <yugawara/binding/extract.h>
 
 #include <yugawara/storage/column.h>
@@ -198,13 +199,14 @@ private:
 std::unique_ptr<::takatori::scalar::expression> append_hints(
         std::unique_ptr<::takatori::scalar::expression> current,
         std::vector<std::unique_ptr<::takatori::scalar::expression>>&& hints) {
+    // NOTE: join conditions may have hints for each of their conjunctive terms
+    std::vector<std::unique_ptr<::takatori::scalar::expression>> operands {};
+    operands.reserve(hints.size() + 1);
+    operands.emplace_back(std::move(current));
     for (auto&& term : hints) {
-        current = std::make_unique<::takatori::scalar::binary>(
-                ::takatori::scalar::binary_operator::conditional_and,
-                std::move(current),
-                std::move(term));
+        operands.emplace_back(std::move(term));
     }
-    return current;
+    return make_balanced_binary(::takatori::scalar::binary_operator::conditional_and, std::move(operands));
 }
 
 void collect_conjunctive_hints(

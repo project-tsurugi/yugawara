@@ -12,6 +12,7 @@
 #include <takatori/relation/emit.h>
 #include <takatori/relation/intermediate/join.h>
 
+#include <yugawara/analyzer/balanced_binary.h>
 #include <yugawara/binding/factory.h>
 #include <yugawara/storage/configurable_provider.h>
 
@@ -908,6 +909,42 @@ TEST_F(decompose_disjunction_range_test, stack_guard) {
             ::takatori::util::run_with_stack_guard([&] { decompose_disjunction_range(r); }, 256UL * 1024UL, 64UL * 1024UL),
             ::takatori::util::stack_guard_error);
     destroy_chain(r2.release_condition());
+}
+
+TEST_F(decompose_disjunction_range_test, join_condition_many_terms) {
+    /*
+     * join { (d0 = 0 or d0 = 1) and (d0 = 1 or d0 = 2) and ... }
+     * -> join { <original> and (0 <= d0 and d0 <= 1) and (1 <= d0 and d0 <= 2) and ... }
+     * the depth of condition must not be proportional to the number of terms
+     */
+    constexpr int count = 100;
+    relation::graph_type r;
+    auto c0 = bindings.stream_variable("c0");
+    auto d0 = bindings.stream_variable("d0");
+    auto d1 = bindings.stream_variable("d1");
+    auto term = [&](int index) {
+        return lor(
+                compare(varref { d0 }, constant(index)),
+                compare(varref { d0 }, constant(index + 1)));
+    };
+    std::vector<std::unique_ptr<scalar::expression>> operands {};
+    for (int i = 0; i < count; ++i) {
+        operands.emplace_back(::takatori::util::clone_unique(term(i)));
+    }
+    auto g = build_join(r, relation::join_kind::full_outer, c0, d0, d1, {});
+    g.join.condition(make_balanced_binary(scalar::binary_operator::conditional_and, std::move(operands)));
+
+    apply(r);
+
+    auto terms = decompose_conjunctions(g.join);
+    EXPECT_EQ(terms.size(), count * 3);
+    for (int i = 0; i < count; ++i) {
+        EXPECT_TRUE(contains_expression(terms, term(i))) << i;
+        EXPECT_TRUE(contains_expression(terms, compare(constant(i), varref { d0 }, cmp::less_equal))) << i;
+        EXPECT_TRUE(contains_expression(terms, compare(varref { d0 }, constant(i + 1), cmp::less_equal))) << i;
+    }
+    // NOTE: just a loose limit, which is much less than the number of terms
+    EXPECT_LE(depth_of(*g.join.condition(), scalar::binary_operator::conditional_and), 20);
 }
 
 } // namespace yugawara::analyzer::details
