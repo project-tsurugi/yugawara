@@ -1055,6 +1055,74 @@ TEST_F(rewrite_correlated_subquery_test, join_relation_inner_both_parameter) {
     EXPECT_EQ(query.output_column(), c0);
 }
 
+TEST_F(rewrite_correlated_subquery_test, join_relation_inner_many_parameters) {
+    /*
+     * subquery: (a0, a1, ...) -> (p0, p1, ...)
+     *   values[c0]:r0 -\
+     *                   +- join[c0 = c1]:r2 => c0
+     *   values[c1]:r1 -/
+     * => join[c0 = c1 and L.p0 <=> R.p0 and L.p1 <=> R.p1 and ...]
+     * the depth of condition must not be proportional to the number of parameters
+     */
+    constexpr std::size_t count = 100;
+    std::vector<extension::scalar::subquery::parameter_type> mappings {};
+    for (std::size_t i = 0; i < count; ++i) {
+        mappings.emplace_back(bindings.stream_variable("a"), bindings.frame_variable("p"));
+    }
+    relation::graph_type g;
+    auto c0 = bindings.stream_variable("c0");
+    auto&& r0 = g.insert(relation::values {
+            {
+                    c0,
+            },
+            {
+                    { varref(mappings.front().destination()) },
+            },
+    });
+    auto c1 = bindings.stream_variable("c1");
+    auto&& r1 = g.insert(relation::values {
+            {
+                    c1,
+            },
+            {
+                    { varref(mappings.back().destination()) },
+            },
+    });
+    auto&& r2 = g.insert(relation::intermediate::join {
+            relation::join_kind::inner,
+            compare(c0, c1),
+    });
+    r0.output() >> r2.left();
+    r1.output() >> r2.right();
+
+    extension::scalar::subquery query {
+            std::move(g),
+            std::move(mappings),
+            c0,
+    };
+
+    auto result = rewrite_correlated_subquery(query);
+    ASSERT_TRUE(result) << print_support(result.diagnostics());
+
+    auto&& inputs = result.inputs();
+    ASSERT_EQ(inputs.size(), 2);
+    ASSERT_EQ(inputs[0].mappings().size(), count);
+    ASSERT_EQ(inputs[1].mappings().size(), count);
+
+    ASSERT_TRUE(r2.condition());
+    auto terms = connected_terms(*r2.condition(), scalar::binary_operator::conditional_and);
+    ASSERT_EQ(terms.size(), count + 1);
+    EXPECT_EQ(*terms[0], compare(c0, c1));
+    for (std::size_t i = 0; i < count; ++i) {
+        EXPECT_EQ(*terms[i + 1], compare(
+                inputs[0].mappings()[i].destination(),
+                inputs[1].mappings()[i].destination(),
+                scalar::comparison_operator::is_not_distinct_from)) << i;
+    }
+    // NOTE: just a loose limit, which is much less than the number of terms
+    EXPECT_LE(depth_of(*r2.condition(), scalar::binary_operator::conditional_and), 20);
+}
+
 TEST_F(rewrite_correlated_subquery_test, join_relation_left_outer_left_parameter) {
     /*
      * subquery: (v0a) -> (v0p)
@@ -1442,6 +1510,82 @@ TEST_F(rewrite_correlated_subquery_test, aggregate_scalar_require_parameters_def
     EXPECT_FALSE(j1.output().opposite());
 
     EXPECT_EQ(query.output_column(), c1);
+}
+
+TEST_F(rewrite_correlated_subquery_test, aggregate_scalar_many_parameters) {
+    /*
+     * subquery: (a0, a1, ...) -> (p0, p1, ...)
+     *   values[c0]:r0 -- aggregate[c1:=f(c0, p0)]:r1 => c1
+     * =>
+     *                        () -[L]-\
+     *                                 +- join[L.p0 <=> R.p0 and L.p1 <=> R.p1 and ...]:j1 => c1
+     * () -- .. -- aggregate:r1 -[R]-/
+     * the depth of condition must not be proportional to the number of parameters
+     */
+    constexpr std::size_t count = 100;
+    std::vector<extension::scalar::subquery::parameter_type> mappings {};
+    for (std::size_t i = 0; i < count; ++i) {
+        mappings.emplace_back(bindings.stream_variable("a"), bindings.frame_variable("p"));
+    }
+    relation::graph_type g;
+    auto c0 = bindings.stream_variable("c0");
+    auto&& r0 = g.insert(relation::values {
+            {
+                    c0,
+            },
+            {
+                    { constant() },
+            },
+    });
+
+    auto c1 = bindings.stream_variable("c1");
+    auto&& sf = bindings.aggregate_function({
+            aggregate::declaration::minimum_user_function_id + 1,
+            "sf",
+            ::takatori::type::int4 {},
+            {
+                    ::takatori::type::int4 {},
+                    ::takatori::type::int4 {},
+            },
+    });
+    auto&& r1 = g.insert(relation::intermediate::aggregate {
+            {},
+            {
+                    {
+                            sf,
+                            { c0, mappings.front().destination() },
+                            c1,
+                    },
+            },
+    });
+    r0.output() >> r1.input();
+
+    extension::scalar::subquery query {
+            std::move(g),
+            std::move(mappings),
+            c1,
+    };
+
+    auto result = rewrite_correlated_subquery(query);
+    ASSERT_TRUE(result) << print_support(result.diagnostics());
+
+    auto&& inputs = result.inputs();
+    ASSERT_EQ(inputs.size(), 2);
+    ASSERT_EQ(inputs[0].mappings().size(), count);
+    ASSERT_EQ(inputs[1].mappings().size(), count);
+
+    auto&& j1 = downcast<relation::intermediate::join>(inputs[1].input_port().owner());
+    ASSERT_TRUE(j1.condition());
+    auto terms = connected_terms(*j1.condition(), scalar::binary_operator::conditional_and);
+    ASSERT_EQ(terms.size(), count);
+    for (std::size_t i = 0; i < count; ++i) {
+        EXPECT_EQ(*terms[i], compare(
+                inputs[1].mappings()[i].destination(),
+                inputs[0].mappings()[i].destination(),
+                scalar::comparison_operator::is_not_distinct_from)) << i;
+    }
+    // NOTE: just a loose limit, which is much less than the number of terms
+    EXPECT_LE(depth_of(*j1.condition(), scalar::binary_operator::conditional_and), 20);
 }
 
 TEST_F(rewrite_correlated_subquery_test, aggregate_scalar_require_parameters_default_zero) {

@@ -6,6 +6,7 @@
 #include <type_traits>
 #include <vector>
 
+#include <takatori/scalar/binary_operator.h>
 #include <takatori/scalar/dispatch.h>
 
 #include <takatori/relation/graph.h>
@@ -34,6 +35,7 @@
 #include <yugawara/extension/scalar/exists.h>
 #include <yugawara/extension/scalar/quantified_compare.h>
 
+#include <yugawara/analyzer/balanced_binary.h>
 #include <yugawara/analyzer/intermediate_plan_normalizer_code.h>
 
 #include "rewrite_stream_variables.h"
@@ -1652,6 +1654,11 @@ private:
         // decorate join conditions
         auto&& output_mappings = correlation->output_mappings();
         BOOST_ASSERT(parameter_mappings.size() == output_mappings.size());
+        std::vector<std::unique_ptr<::takatori::scalar::expression>> terms {};
+        terms.reserve(parameter_mappings.size() + 1);
+        if (auto condition = merge_result.release_condition()) {
+            terms.emplace_back(std::move(condition));
+        }
         for (
                 std::size_t parameter_index = 0, parameter_size = parameter_mappings.size();
                 parameter_index < parameter_size;
@@ -1662,19 +1669,14 @@ private:
             auto right_column = output_pair.destination();
             BOOST_ASSERT(parameter_pair.destination() == output_pair.source());
 
-            auto term = std::make_unique<::takatori::scalar::compare>(
+            terms.emplace_back(std::make_unique<::takatori::scalar::compare>(
                     ::takatori::scalar::comparison_operator::is_not_distinct_from,
                     std::make_unique<::takatori::scalar::variable_reference>(std::move(left_column)),
-                    std::make_unique<::takatori::scalar::variable_reference>(std::move(right_column)));
-            if (auto condition = merge_result.release_condition()) {
-                merge_result.condition(std::make_unique<::takatori::scalar::binary>(
-                        ::takatori::scalar::binary_operator::conditional_and,
-                        std::move(condition),
-                        std::move(term)));
-            } else {
-                merge_result.condition(std::move(term));
-            }
+                    std::make_unique<::takatori::scalar::variable_reference>(std::move(right_column))));
         }
+        merge_result.condition(make_balanced_binary(
+                ::takatori::scalar::binary_operator::conditional_and,
+                std::move(terms)));
 
         bypass(insertion_point, parameter_branch, merge_result);
     }

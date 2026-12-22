@@ -4,11 +4,14 @@
 #include <array>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <vector>
 
 #include <tsl/hopscotch_map.h>
 #include <tsl/hopscotch_set.h>
 
+#include <takatori/scalar/binary_operator.h>
 #include <takatori/scalar/walk.h>
 
 #include <takatori/relation/intermediate/dispatch.h>
@@ -19,6 +22,7 @@
 #include <takatori/util/optional_ptr.h>
 #include <takatori/util/string_builder.h>
 
+#include <yugawara/analyzer/balanced_binary.h>
 #include <yugawara/binding/factory.h>
 #include <yugawara/binding/aggregate_function_utils.h>
 
@@ -967,25 +971,21 @@ public:
 
         // if both are decorated, must inject join conditions of each parameter set
         if (left_context && right_context) {
-            auto current = expr.release_condition();
+            std::vector<std::unique_ptr<scalar::expression>> terms {};
+            terms.reserve(parameters_.size() + 1);
+            if (auto condition = expr.release_condition()) {
+                terms.emplace_back(std::move(condition));
+            }
             for (auto&& parameter : parameters_) {
                 auto left_parameter = left_context->get(parameter);
                 auto right_parameter = right_context->get(parameter);
                 // L.parameter <=> R.parameter
-                auto term = std::make_unique<scalar::compare>(
+                terms.emplace_back(std::make_unique<scalar::compare>(
                         scalar::comparison_operator::is_not_distinct_from,
                         std::make_unique<scalar::variable_reference>(std::move(left_parameter)),
-                        std::make_unique<scalar::variable_reference>(std::move(right_parameter)));
-                if (current) {
-                    current = std::make_unique<scalar::binary>(
-                            scalar::binary_operator::conditional_and,
-                            std::move(current),
-                            std::move(term));
-                } else {
-                    current = std::move(term);
-                }
+                        std::make_unique<scalar::variable_reference>(std::move(right_parameter))));
             }
-            expr.condition(std::move(current));
+            expr.condition(make_balanced_binary(scalar::binary_operator::conditional_and, std::move(terms)));
         }
 
         // inherit upstream context
@@ -1049,28 +1049,21 @@ public:
         auto&& downstream_mappings = prepare_source_context(context);
 
         // build join condition
-        std::unique_ptr<scalar::expression> join_condition {};
+        std::vector<std::unique_ptr<scalar::expression>> terms {};
+        terms.reserve(parameters_.size());
         for (auto&& parameter : parameters_) {
             auto left_parameter = context.get(parameter);
             auto right_parameter = upstream_context->get(parameter);
             // L.parameter <=> R.parameter
-            auto term = std::make_unique<scalar::compare>(
+            terms.emplace_back(std::make_unique<scalar::compare>(
                     scalar::comparison_operator::is_not_distinct_from,
                     std::make_unique<scalar::variable_reference>(std::move(left_parameter)),
-                    std::make_unique<scalar::variable_reference>(std::move(right_parameter)));
-            if (join_condition) {
-                join_condition = std::make_unique<scalar::binary>(
-                        scalar::binary_operator::conditional_and,
-                        std::move(join_condition),
-                        std::move(term));
-            } else {
-                join_condition = std::move(term);
-            }
+                    std::make_unique<scalar::variable_reference>(std::move(right_parameter))));
         }
 
         auto&& join = graph.emplace<relation::intermediate::join>(
                 relation::join_kind::left_outer,
-                std::move(join_condition));
+                make_balanced_binary(scalar::binary_operator::conditional_and, std::move(terms)));
 
         auto downstream_input = expr.output().reconnect_to(join.right());
 

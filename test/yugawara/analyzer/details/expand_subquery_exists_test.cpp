@@ -677,6 +677,73 @@ TEST_F(expand_subquery_exists_test, filter_correlation) {
     EXPECT_EQ(re.columns()[0].source(), c1);
 }
 
+TEST_F(expand_subquery_exists_test, filter_many_correlations) {
+    /*
+     * inner query: g0
+     *   values:sv -*
+     * outer query: graph
+     *   values:rv -- filter[g0]:r0 -- emit:re
+     * => semi join on the individual correlated columns
+     * the depth of condition must not be proportional to the number of them
+     */
+    constexpr std::size_t count = 100;
+    std::vector<extension::scalar::exists::parameter_type> mappings {};
+    std::vector<relation::values::column> columns {};
+    for (std::size_t i = 0; i < count; ++i) {
+        auto&& column = columns.emplace_back(bindings.stream_variable("c"));
+        mappings.emplace_back(column, bindings.stream_variable("p"));
+    }
+    relation::graph_type g0 {};
+    g0.insert(relation::values {
+            {
+                    bindings.stream_variable("s"),
+            },
+            {
+                    { varref(mappings.front().destination()) },
+            },
+    });
+
+    relation::graph_type graph {};
+    auto&& rv = graph.insert(relation::values {
+            columns,
+            {},
+    });
+    auto&& r0 = graph.insert(relation::filter {
+            extension::scalar::exists {
+                    std::move(g0),
+                    std::move(mappings),
+            },
+    });
+    auto&& re = graph.insert(relation::emit {
+            columns.front(),
+    });
+    rv.output() >> r0.input();
+    r0.output() >> re.input();
+
+    auto diagnostics = expand_subquery(graph);
+    ASSERT_TRUE(diagnostics.empty()) << print_support(diagnostics);
+
+    auto&& buffer = next<relation::buffer>(rv.output());
+    ASSERT_EQ(buffer.size(), 2);
+    auto&& join = next<relation::intermediate::join>(buffer.primary_output());
+    auto&& e0 = next<relation::intermediate::escape>(buffer.secondary_outputs()[0]);
+    auto&& distinct = next<relation::intermediate::distinct>(e0.output());
+    auto&& e1 = next<relation::intermediate::escape>(distinct.output());
+    ASSERT_EQ(e1.mappings().size(), count);
+
+    ASSERT_TRUE(join.condition());
+    auto terms = connected_terms(*join.condition(), scalar::binary_operator::conditional_and);
+    ASSERT_EQ(terms.size(), count);
+    for (std::size_t i = 0; i < count; ++i) {
+        EXPECT_EQ(*terms[i], compare(
+                columns[i],
+                e1.mappings()[i].destination(),
+                scalar::comparison_operator::is_not_distinct_from)) << i;
+    }
+    // NOTE: just a loose limit, which is much less than the number of terms
+    EXPECT_LE(depth_of(*join.condition(), scalar::binary_operator::conditional_and), 20);
+}
+
 TEST_F(expand_subquery_exists_test, value_correlation) {
     /* inner query: g0
      *   values:sv -*
