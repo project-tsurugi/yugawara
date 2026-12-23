@@ -1,5 +1,6 @@
 #include "remove_unused_stream_variables.h"
 
+#include <algorithm>
 #include <vector>
 
 #include <tsl/hopscotch_set.h>
@@ -264,32 +265,33 @@ private:
 
     template<class Columns>
     void remove_unused_mappings(Columns& columns) {
-        for (auto&& it = columns.begin(); it != columns.end();) {
-            if (is_used(it->destination())) {
-                ++it;
-            } else {
-                it = columns.erase(it);
-            }
-        }
+        // NOTE: erasing the columns one by one takes time in proportion to the square of the number of them
+        columns.erase(
+                std::remove_if(columns.begin(), columns.end(), [&](auto const& column) {
+                    return !is_used(column.destination());
+                }),
+                columns.end());
     }
 
     template<class Declarators>
     void remove_unused_declarators(Declarators& declarators) {
-        for (std::size_t ri = 0; ri < declarators.size();) {
-            auto i = declarators.size() - ri - 1;
-            auto&& decl = declarators[i];
-            if (is_used(decl.variable())) {
-                collect(decl.value());
-                ++ri;
-            } else {
-                declarators.erase(declarators.begin() + i);
+        // NOTE: from the last, because the succeeding declarators may refer to the preceding ones
+        auto destination = declarators.end();
+        for (auto it = declarators.end(); it != declarators.begin();) {
+            --it;
+            if (is_used(it->variable())) {
+                collect(it->value());
+                --destination;
+                if (destination != it) {
+                    *destination = std::move(*it);
+                }
             }
         }
+        declarators.erase(declarators.begin(), destination);
     }
 
     template<class Variables>
     void touch_variables(Variables& variables) {
-        used_.reserve(used_.size() + variables.size());
         for (auto&& variable : variables) {
             use(variable);
         }
@@ -297,7 +299,6 @@ private:
 
     template<class Mappings>
     void touch_mappings(Mappings& mappings) {
-        used_.reserve(used_.size() + mappings.size());
         for (auto&& mapping : mappings) {
             use(mapping.source());
         }
@@ -305,7 +306,6 @@ private:
 
     template<class Keys>
     void touch_search_keys(Keys& keys) {
-        used_.reserve(used_.size() + keys.size());
         for (auto&& key : keys) {
             use(key.variable());
         }
@@ -313,7 +313,6 @@ private:
 
     template<class Keys>
     void touch_sort_keys(Keys& keys) {
-        used_.reserve(used_.size() + keys.size());
         for (auto&& key : keys) {
             use(key.variable());
         }
@@ -321,7 +320,6 @@ private:
 
     template<class Pairs>
     void touch_key_pairs(Pairs& pairs) {
-        used_.reserve(used_.size() + pairs.size() * 2);
         for (auto&& pair : pairs) {
             use(pair.left());
             use(pair.right());

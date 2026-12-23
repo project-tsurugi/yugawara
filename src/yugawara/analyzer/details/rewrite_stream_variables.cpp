@@ -177,27 +177,26 @@ public:
             rewrite(argument);
         }
         auto&& columns = expr.columns();
-        for (auto it = columns.begin(); it != columns.end();) {
-            if (context_.try_rewrite_define(it->variable())) {
-                ++it;
-            } else {
-                it = columns.erase(it);
-            }
-        }
+        retain_if(columns, [&](auto& column) {
+            return context_.try_rewrite_define(column.variable());
+        });
     }
 
     void operator()(relation::project& expr) {
         auto&& columns = expr.columns();
-        for (std::size_t i = 0; i < columns.size();) {
-            auto index = columns.size() - i - 1;
-            auto&& column = columns[index];
-            if (context_.try_rewrite_define(column.variable())) {
-                rewrite(column.value());
-                ++i;
-            } else {
-                columns.erase(columns.begin() + index); // NOLINT
+        // NOTE: from the last, because the succeeding columns may refer to the preceding ones
+        auto destination = columns.end();
+        for (auto it = columns.end(); it != columns.begin();) {
+            --it;
+            if (context_.try_rewrite_define(it->variable())) {
+                rewrite(it->value());
+                --destination;
+                if (destination != it) {
+                    *destination = std::move(*it);
+                }
             }
         }
+        columns.erase(columns.begin(), destination);
     }
 
     void operator()(relation::filter& expr) {
@@ -232,16 +231,13 @@ public:
     void operator()(relation::intermediate::aggregate& expr) {
         rewrite_variables(expr.group_keys());
         auto&& columns = expr.columns();
-        for (auto&& it = columns.begin(); it != columns.end();) {
-            auto&& column = *it;
+        retain_if(columns, [&](auto& column) {
             if (context_.try_rewrite_define(column.destination())) {
                 rewrite_variables(column.arguments());
-                ++it;
-            } else {
-                // no one refer the variable
-                it = columns.erase(it);
+                return true;
             }
-        }
+            return false; // no one refer the variable
+        });
     }
 
     void operator()(relation::intermediate::distinct& expr) {
@@ -258,20 +254,18 @@ public:
     void operator()(relation::intermediate::union_& expr) {
         if (expr.quantifier() == relation::set_quantifier::all) {
             auto&& mappings = expr.mappings();
-            for (auto&& it = mappings.begin(); it != mappings.end();) {
-                auto&& mapping = *it;
-                if (context_.try_rewrite_define(mapping.destination())) {
-                    if (auto&& source = mapping.left()) {
-                        context_.rewrite_use(*source);
-                    }
-                    if (auto&& source = mapping.right()) {
-                        context_.rewrite_use(*source);
-                    }
-                    ++it;
-                } else {
-                    it = mappings.erase(it);
+            retain_if(mappings, [&](auto& mapping) {
+                if (!context_.try_rewrite_define(mapping.destination())) {
+                    return false;
                 }
-            }
+                if (auto&& source = mapping.left()) {
+                    context_.rewrite_use(*source);
+                }
+                if (auto&& source = mapping.right()) {
+                    context_.rewrite_use(*source);
+                }
+                return true;
+            });
         } else {
             for (auto&& mapping : expr.mappings()) {
                 context_.force_rewrite_define(mapping.destination());
@@ -301,15 +295,13 @@ public:
 
     void operator()(relation::intermediate::escape& expr) {
         auto&& mappings = expr.mappings();
-        for (auto it = mappings.begin(); it != mappings.end();) {
-            auto&& mapping = *it;
+        retain_if(mappings, [&](auto& mapping) {
             if (context_.try_rewrite_define(mapping.destination())) {
                 context_.rewrite_use(mapping.source());
-                ++it;
-            } else {
-                it = mappings.erase(it);
+                return true;
             }
-        }
+            return false;
+        });
     }
 
     void operator()(relation::intermediate::extension& expr) {
@@ -338,14 +330,9 @@ public:
     void operator()(extension::relation::subquery& expr) {
         // NOTE: keep variables in subgraph
         auto&& mappings = expr.mappings();
-        for (auto it = mappings.begin(); it != mappings.end();) {
-            auto&& mapping = *it;
-            if (context_.try_rewrite_define(mapping.destination())) {
-                ++it;
-            } else {
-                it = mappings.erase(it);
-            }
-        }
+        retain_if(mappings, [&](auto& mapping) {
+            return context_.try_rewrite_define(mapping.destination());
+        });
         raise_undefined();
     }
 
@@ -355,16 +342,13 @@ public:
 
     void operator()(relation::step::aggregate& expr) {
         auto&& columns = expr.columns();
-        for (auto&& it = columns.begin(); it != columns.end();) {
-            auto&& column = *it;
+        retain_if(columns, [&](auto& column) {
             if (context_.try_rewrite_define(column.destination())) {
                 rewrite_variables(column.arguments());
-                ++it;
-            } else {
-                // no one refer the variable
-                it = columns.erase(it);
+                return true;
             }
-        }
+            return false; // no one refer the variable
+        });
     }
 
     void operator()(relation::step::intersection const&) {
@@ -402,15 +386,13 @@ public:
     void operator()(relation::step::offer& expr) {
         auto&& info = exchange_map_.get(expr.destination());
         auto&& columns = expr.columns();
-        for (auto&& it = columns.begin(); it != columns.end();) {
-            auto&& column = *it;
+        retain_if(columns, [&](auto& column) {
             if (info.is_touched(column.destination())) {
                 context_.rewrite_use(column.source());
-                ++it;
-            } else {
-                it = columns.erase(it);
+                return true;
             }
-        }
+            return false;
+        });
     }
 
     void operator()(plan::forward& step) {
@@ -503,16 +485,30 @@ private:
         context_.raise_undefined();
     }
 
-    template<class Columns>
-    void define_used_columns(Columns& columns) {
-        for (auto&& it = columns.begin(); it != columns.end();) {
-            auto&& column = *it;
-            if (context_.try_rewrite_define(column.destination())) {
-                ++it;
-            } else {
-                it = columns.erase(it);
+    /**
+     * @brief removes the elements which do not satisfy the predicate.
+     * @details The predicate is applied just once for each element, in the order of them.
+     *      NOTE: erasing the elements one by one takes time in proportion to the square of the number of them.
+     */
+    template<class Elements, class Predicate>
+    static void retain_if(Elements& elements, Predicate&& predicate) {
+        auto destination = elements.begin();
+        for (auto it = elements.begin(); it != elements.end(); ++it) {
+            if (predicate(*it)) {
+                if (destination != it) {
+                    *destination = std::move(*it);
+                }
+                ++destination;
             }
         }
+        elements.erase(destination, elements.end());
+    }
+
+    template<class Columns>
+    void define_used_columns(Columns& columns) {
+        retain_if(columns, [&](auto& column) {
+            return context_.try_rewrite_define(column.destination());
+        });
     }
 
     template<class Keys>
@@ -524,15 +520,13 @@ private:
 
     template<class Columns>
     void define_used_columns(exchange_column_info& info, Columns& columns) {
-        for (auto&& it = columns.begin(); it != columns.end();) {
-            auto&& column = *it;
+        retain_if(columns, [&](auto& column) {
             if (context_.try_rewrite_define(column.destination())) {
                 info.touch(column.source());
-                ++it;
-            } else {
-                it = columns.erase(it);
+                return true;
             }
-        }
+            return false;
+        });
     }
 
     template<class Keys>
@@ -545,14 +539,9 @@ private:
 
     template<class Columns>
     void retain_touched_columns(exchange_column_info const& info, Columns& columns) {
-        for (auto&& it = columns.begin(); it != columns.end();) {
-            auto&& column = *it;
-            if (info.is_touched(column)) {
-                ++it;
-            } else {
-                it = columns.erase(it);
-            }
-        }
+        retain_if(columns, [&](auto& column) {
+            return info.is_touched(column);
+        });
     }
 
     template<class Columns>

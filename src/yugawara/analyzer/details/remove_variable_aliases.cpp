@@ -95,7 +95,8 @@ public:
     void operator()(relation::project& expr) {
         // always process this operation, because this may define new aliases
         auto&& columns = expr.columns();
-        for (auto iter = columns.begin(); iter != columns.end();) {
+        auto destination = columns.begin();
+        for (auto iter = columns.begin(); iter != columns.end(); ++iter) {
             auto&& column = *iter;
 
             // rewrite the value expression before checking if it is an alias
@@ -104,13 +105,15 @@ public:
             // register if this column is an alias definition
             if (auto original = extract_variable(column.value())) {
                 define_alias(*original, column.variable());
-
                 // removes this alias column
-                iter = columns.erase(iter);
             } else {
-                ++iter;
+                if (destination != iter) {
+                    *destination = std::move(column);
+                }
+                ++destination;
             }
         }
+        columns.erase(destination, columns.end());
     }
 
     void operator()(relation::filter& expr) {
