@@ -8,7 +8,8 @@ namespace yugawara {
 
 /**
  * @brief limits of the query size, to stop compiling too large queries safely.
- * @details If a query exceeds these limits, the compiler reports compiler_code::exceed_query_size_limit.
+ * @details If a query exceeds these limits, the compiler reports compiler_code::exceed_query_size_limit
+ *      unless otherwise specified.
  *      All limits are enabled by default.
  *      Each limit is inclusive, and it is not limited if the value is empty. Note that `0` does not mean unlimited.
  */
@@ -111,6 +112,9 @@ public:
      * @details Some operations copy scalar expressions, and the copies may grow much larger than the statement.
      *      This limits the total number of the expressions added by the copies in a statement,
      *      for each kind of operation individually.
+     *      If an operation exceeds this limit, the compiler:
+     *      - reports compiler_code::exceed_query_size_limit, if the operation is mandatory to compile the statement
+     *      - suppresses the rest of the operation, if it is only to improve the performance
      * @return the limit, or empty if it is not limited
      */
     [[nodiscard]] value_type& max_expression_growth() noexcept {

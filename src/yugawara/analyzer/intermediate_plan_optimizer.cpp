@@ -83,7 +83,7 @@ void intermediate_plan_optimizer::operator()(::takatori::relation::graph_type& g
     }
 
     auto locations = make_element_location(options_.location_options());
-    details::push_down_selections(graph, locations);
+    details::push_down_selections(graph, locations, options_.max_expression_growth());
     // NOTE: push_down_selections() may leave the filters whose condition is just `TRUE`,
     // and the succeeding passes like push_down_limits() treat them as the regular filters
     details::remove_redundant_conditions(graph);

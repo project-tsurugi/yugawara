@@ -25,6 +25,7 @@
 #include "boolean_constants.h"
 #include "decompose_predicate.h"
 #include "collect_stream_variables.h"
+#include "count_elements.h"
 #include "stream_variable_flow_info.h"
 
 namespace yugawara::analyzer::details {
@@ -123,6 +124,14 @@ public:
         return std::all_of(uses_.begin(), uses_.end(), [&](auto&& use) {
             return std::find(variables.begin(), variables.end(), use) != variables.end();
         });
+    }
+
+    /**
+     * @brief returns the number of scalar expressions in this term.
+     * @return the size of this term
+     */
+    [[nodiscard]] std::size_t size() const {
+        return count_elements(*expression_).elements;
     }
 
     [[nodiscard]] std::unique_ptr<scalar::expression> release() noexcept {
@@ -225,9 +234,11 @@ class engine {
 public:
     explicit engine(
             relation::graph_type& graph,
-            std::optional<remote::details::element_location> locations) :
+            std::optional<remote::details::element_location> locations,
+            std::optional<std::size_t> max_copied_size) :
         graph_ { graph },
-        locations_ { std::move(locations) }
+        locations_ { std::move(locations) },
+        rest_copied_size_ { max_copied_size }
     {}
 
     void process() {
@@ -398,7 +409,8 @@ public:
         // NOTE: the terms can go to the inputs only if all their columns come from both of the inputs,
         // because each output row comes from either input
         auto movable = extract(incoming, [&](term const& element) {
-            return available_on_union_inputs(expr, element);
+            // NOTE: the terms may stay over the union if there are too many copies
+            return available_on_union_inputs(expr, element) && acquire_copy(element);
         });
         place_downstream(expr.output(), std::move(incoming));
 
@@ -474,8 +486,27 @@ public:
 private:
     relation::graph_type& graph_;
     std::optional<remote::details::element_location> locations_;
+    std::optional<std::size_t> rest_copied_size_;
     std::vector<task_info> tasks_;
     stream_variable_flow_info flow_info_; // FIXME: reuse flow info?
+
+    /**
+     * @brief acquires the room to copy the term.
+     * @param element the term to copy
+     * @return true if the term can be copied
+     * @return false if there are too many copies
+     */
+    [[nodiscard]] bool acquire_copy(term const& element) {
+        if (!rest_copied_size_) {
+            return true;
+        }
+        auto size = element.size();
+        if (size > *rest_copied_size_) {
+            return false;
+        }
+        *rest_copied_size_ -= size;
+        return true;
+    }
 
     void schedule(relation::expression& expr, term_list terms) {
         tasks_.emplace_back(expr, std::move(terms));
@@ -607,7 +638,10 @@ private:
         auto left = extract(terms, available_on(expr.left()));
         auto both = extract(left, available_on(expr.right()));
         for (auto&& element : both) {
-            to_right.emplace_back(element.clone());
+            // NOTE: evaluating it only on the left input is enough, the copy is just to reduce the right rows
+            if (acquire_copy(element)) {
+                to_right.emplace_back(element.clone());
+            }
         }
         append(to_left, std::move(left));
         append(to_left, std::move(both));
@@ -683,8 +717,9 @@ private:
 
 void push_down_selections(
         relation::graph_type& graph,
-        std::optional<remote::details::element_location> locations) {
-    engine e { graph, std::move(locations) };
+        std::optional<remote::details::element_location> locations,
+        std::optional<std::size_t> max_copied_size) {
+    engine e { graph, std::move(locations), max_copied_size };
     e.process();
 }
 

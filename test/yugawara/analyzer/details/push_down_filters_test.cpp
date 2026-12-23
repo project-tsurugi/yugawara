@@ -3178,6 +3178,176 @@ TEST_F(push_down_filters_test, union_relation_nested) {
     EXPECT_EQ(next<relation::filter>(rc.output()).condition(), compare(varref(d0), constant(1)));
 }
 
+TEST_F(push_down_filters_test, union_relation_too_many_copies) {
+    /*
+     * scan:ra -\
+     *           union_relation:r0 -\
+     * scan:rb -/                    union_relation:r1 - filter(y0=1):rf - ...
+     * scan:rc ---------------------/
+     * =>
+     * the term stays over the r1, because there is no room to copy it
+     */
+    relation::graph_type r;
+    auto a0 = bindings.stream_variable("a0");
+    auto b0 = bindings.stream_variable("b0");
+    auto d0 = bindings.stream_variable("d0");
+    auto&& ra = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, a0 },
+            },
+    });
+    auto&& rb = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, b0 },
+            },
+    });
+    auto&& rc = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, d0 },
+            },
+    });
+    auto x0 = bindings.stream_variable("x0");
+    auto y0 = bindings.stream_variable("y0");
+    auto&& r0 = r.insert(relation::intermediate::union_ {
+            {
+                    { a0, b0, x0 },
+            },
+            relation::set_quantifier::all,
+    });
+    auto&& r1 = r.insert(relation::intermediate::union_ {
+            {
+                    { x0, d0, y0 },
+            },
+            relation::set_quantifier::all,
+    });
+    auto&& rf = r.insert(relation::filter {
+            compare(varref(y0), constant(1)),
+    });
+    ra.output() >> r0.left();
+    rb.output() >> r0.right();
+    r0.output() >> r1.left();
+    rc.output() >> r1.right();
+    r1.output() >> rf.input();
+
+    connect(rf.output());
+    push_down_selections(r, {}, 2);
+
+    ASSERT_EQ(r.size(), 8);
+    EXPECT_EQ(next<relation::filter>(r1.output()).condition(), compare(varref(y0), constant(1)));
+}
+
+TEST_F(push_down_filters_test, union_relation_limited_copies) {
+    /*
+     * scan:ra -\
+     *           union_relation:r0 -\
+     * scan:rb -/                    union_relation:r1 - filter(y0=1):rf - ...
+     * scan:rc ---------------------/
+     * =>
+     * the term goes over the r1, but stays over the r0, because there is only room for a copy
+     */
+    relation::graph_type r;
+    auto a0 = bindings.stream_variable("a0");
+    auto b0 = bindings.stream_variable("b0");
+    auto d0 = bindings.stream_variable("d0");
+    auto&& ra = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, a0 },
+            },
+    });
+    auto&& rb = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, b0 },
+            },
+    });
+    auto&& rc = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, d0 },
+            },
+    });
+    auto x0 = bindings.stream_variable("x0");
+    auto y0 = bindings.stream_variable("y0");
+    auto&& r0 = r.insert(relation::intermediate::union_ {
+            {
+                    { a0, b0, x0 },
+            },
+            relation::set_quantifier::all,
+    });
+    auto&& r1 = r.insert(relation::intermediate::union_ {
+            {
+                    { x0, d0, y0 },
+            },
+            relation::set_quantifier::all,
+    });
+    auto&& rf = r.insert(relation::filter {
+            compare(varref(y0), constant(1)),
+    });
+    ra.output() >> r0.left();
+    rb.output() >> r0.right();
+    r0.output() >> r1.left();
+    rc.output() >> r1.right();
+    r1.output() >> rf.input();
+
+    connect(rf.output());
+    push_down_selections(r, {}, 3);
+
+    ASSERT_EQ(r.size(), 9);
+    EXPECT_EQ(next<relation::filter>(r0.output()).condition(), compare(varref(x0), constant(1)));
+    EXPECT_EQ(next<relation::filter>(rc.output()).condition(), compare(varref(d0), constant(1)));
+}
+
+TEST_F(push_down_filters_test, join_relation_inner_limited_copies) {
+    /*
+     * scan:rl -\
+     *           join_relation:rj - filter:rf(0=1) - ...
+     * scan:rr -/
+     */
+    for (std::size_t limit : { 3, 2 }) {
+        relation::graph_type r;
+        auto cl0 = bindings.stream_variable("cl0");
+        auto cr0 = bindings.stream_variable("cr0");
+        auto&& rl = r.insert(relation::scan {
+                bindings(*i0),
+                {
+                        { t0c0, cl0 },
+                },
+        });
+        auto&& rr = r.insert(relation::scan {
+                bindings(*i0),
+                {
+                        { t1c0, cr0 },
+                },
+        });
+        auto&& rj = r.insert(relation::intermediate::join {
+                relation::join_kind::inner,
+        });
+        auto&& rf = r.insert(relation::filter {
+                compare(constant(0), constant(1)),
+        });
+        rl.output() >> rj.left();
+        rr.output() >> rj.right();
+        rj.output() >> rf.input();
+
+        connect(rf.output());
+        push_down_selections(r, {}, limit);
+
+        // always goes to the left
+        EXPECT_EQ(next<relation::filter>(rl.output()).condition(), compare(constant(0), constant(1)));
+        EXPECT_EQ(rf.condition(), boolean(true));
+        if (limit == 3) {
+            EXPECT_EQ(next<relation::filter>(rr.output()).condition(), compare(constant(0), constant(1)));
+        } else {
+            // there is no room to copy it
+            EXPECT_GT(rr.output(), rj.right());
+        }
+    }
+}
+
 TEST_F(push_down_filters_test, intersection_relation) {
     /*
      * scan:rl -\

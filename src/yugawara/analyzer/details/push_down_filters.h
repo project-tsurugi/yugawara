@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <optional>
 
 #include <takatori/relation/graph.h>
@@ -28,9 +29,13 @@ namespace yugawara::analyzer::details {
  *      This is for pull_up_fence(), which moves fences across `project` and `filter` operators.
  * @param graph the target graph
  * @param locations the locations of elements, or empty to keep all terms in the downstream of fences
+ * @param max_copied_size the maximum total size of the copied terms (the number of scalar expressions):
+ *      if there is no room to copy the term, it stays over the `union`, or only goes to the left input of the join.
+ *      Or empty if it is not limited
  */
 void push_down_selections(
         ::takatori::relation::graph_type& graph,
-        std::optional<remote::details::element_location> locations = {});
+        std::optional<remote::details::element_location> locations = {},
+        std::optional<std::size_t> max_copied_size = {});
 
 } // namespace yugawara::analyzer::details
