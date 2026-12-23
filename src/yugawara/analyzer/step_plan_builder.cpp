@@ -10,6 +10,7 @@
 
 #include "details/collect_exchange_columns.h"
 #include "details/rewrite_stream_variables.h"
+#include "details/validate_step_plan_size.h"
 
 namespace yugawara::analyzer {
 
@@ -39,6 +40,9 @@ plan::graph_type step_plan_builder::operator()(relation::graph_type&& graph) con
 
     // connect between processes and exchanges
     details::collect_step_relations(result);
+
+    // NOTE: must be before fixing columns, which takes time in proportion to (the number of steps) x (columns)
+    details::validate_step_plan_size(options_.query_size_limits(), result);
 
     // fix exchange columns
     auto exchange_map = details::collect_exchange_columns(

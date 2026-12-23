@@ -23,6 +23,12 @@ public:
     /// @brief the default value of max_intermediate_operator_count().
     static constexpr std::size_t default_max_intermediate_operator_count = 30'000;
 
+    /// @brief the default value of max_step_count().
+    static constexpr std::size_t default_max_step_count = 2'000;
+
+    /// @brief the default value of max_process_operator_count().
+    static constexpr std::size_t default_max_process_operator_count = 2'000;
+
     /// @brief the default value of max_total_exchange_column_count().
     static constexpr std::size_t default_max_total_exchange_column_count = 1'000'000;
 
@@ -56,6 +62,34 @@ public:
     }
 
     /**
+     * @brief returns the maximum number of steps in the execution plan, including both processes and exchanges.
+     * @return the limit, or empty if it is not limited
+     */
+    [[nodiscard]] value_type& max_step_count() noexcept {
+        return max_step_count_;
+    }
+
+    /// @copydoc max_step_count()
+    [[nodiscard]] value_type const& max_step_count() const noexcept {
+        return max_step_count_;
+    }
+
+    /**
+     * @brief returns the maximum number of operators in each process of the execution plan.
+     * @details This may also count operators which are finally removed from the process.
+     *      The runtime may consume the stack in proportion to the number of operators in a process.
+     * @return the limit, or empty if it is not limited
+     */
+    [[nodiscard]] value_type& max_process_operator_count() noexcept {
+        return max_process_operator_count_;
+    }
+
+    /// @copydoc max_process_operator_count()
+    [[nodiscard]] value_type const& max_process_operator_count() const noexcept {
+        return max_process_operator_count_;
+    }
+
+    /**
      * @brief returns the maximum total number of columns of all exchanges in the execution plan.
      * @details This may also count columns which are finally removed from the exchanges.
      * @return the limit, or empty if it is not limited
@@ -72,6 +106,8 @@ public:
 private:
     value_type max_element_count_ { default_max_element_count };
     value_type max_intermediate_operator_count_ { default_max_intermediate_operator_count };
+    value_type max_step_count_ { default_max_step_count };
+    value_type max_process_operator_count_ { default_max_process_operator_count };
     value_type max_total_exchange_column_count_ { default_max_total_exchange_column_count };
 };
 

@@ -920,6 +920,8 @@ TEST_F(compiler_test, query_size_limits_default) {
     query_size_limits const limits = compiler_options {}.query_size_limits();
     EXPECT_EQ(limits.max_element_count(), query_size_limits::default_max_element_count);
     EXPECT_EQ(limits.max_intermediate_operator_count(), query_size_limits::default_max_intermediate_operator_count);
+    EXPECT_EQ(limits.max_step_count(), query_size_limits::default_max_step_count);
+    EXPECT_EQ(limits.max_process_operator_count(), query_size_limits::default_max_process_operator_count);
     EXPECT_EQ(limits.max_total_exchange_column_count(), query_size_limits::default_max_total_exchange_column_count);
 }
 
@@ -938,6 +940,35 @@ TEST_F(compiler_test, max_intermediate_operator_count) {
                 return limits.max_intermediate_operator_count();
             },
             4);
+}
+
+TEST_F(compiler_test, max_step_count) {
+    auto opts = options();
+    auto result = compiler()(opts, build_join());
+    ASSERT_TRUE(result) << diagnostics(result);
+    auto&& plan = downcast<statement::execute>(result.statement()).execution_plan();
+    validate_limit(
+            [](auto& limits) -> auto& {
+                return limits.max_step_count();
+            },
+            plan.size());
+}
+
+TEST_F(compiler_test, max_process_operator_count) {
+    auto opts = options();
+    auto result = compiler()(opts, build_join());
+    ASSERT_TRUE(result) << diagnostics(result);
+    std::size_t size = 0;
+    for (auto&& step : downcast<statement::execute>(result.statement()).execution_plan()) {
+        if (step.kind() == plan::process::tag) {
+            size = std::max(size, downcast<plan::process>(step).operators().size());
+        }
+    }
+    validate_limit(
+            [](auto& limits) -> auto& {
+                return limits.max_process_operator_count();
+            },
+            size);
 }
 
 TEST_F(compiler_test, max_total_exchange_column_count) {
