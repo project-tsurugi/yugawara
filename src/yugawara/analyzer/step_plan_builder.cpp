@@ -41,7 +41,9 @@ plan::graph_type step_plan_builder::operator()(relation::graph_type&& graph) con
     details::collect_step_relations(result);
 
     // fix exchange columns
-    auto exchange_map = details::collect_exchange_columns(result);
+    auto exchange_map = details::collect_exchange_columns(
+            result,
+            options_.query_size_limits().max_total_exchange_column_count());
 
     // rewrite all stream variables, and remove redundant columns
     details::rewrite_stream_variables(exchange_map, result);

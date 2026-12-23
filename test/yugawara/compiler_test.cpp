@@ -920,6 +920,7 @@ TEST_F(compiler_test, query_size_limits_default) {
     query_size_limits const limits = compiler_options {}.query_size_limits();
     EXPECT_EQ(limits.max_element_count(), query_size_limits::default_max_element_count);
     EXPECT_EQ(limits.max_intermediate_operator_count(), query_size_limits::default_max_intermediate_operator_count);
+    EXPECT_EQ(limits.max_total_exchange_column_count(), query_size_limits::default_max_total_exchange_column_count);
 }
 
 TEST_F(compiler_test, max_element_count) {
@@ -937,6 +938,16 @@ TEST_F(compiler_test, max_intermediate_operator_count) {
                 return limits.max_intermediate_operator_count();
             },
             4);
+}
+
+TEST_F(compiler_test, max_total_exchange_column_count) {
+    // l0, l1, and r0
+    runtime_features.erase(runtime_feature::broadcast_exchange);
+    validate_limit(
+            [](auto& limits) -> auto& {
+                return limits.max_total_exchange_column_count();
+            },
+            3);
 }
 
 TEST_F(compiler_test, graph_emit) {

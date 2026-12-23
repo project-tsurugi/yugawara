@@ -23,6 +23,9 @@ public:
     /// @brief the default value of max_intermediate_operator_count().
     static constexpr std::size_t default_max_intermediate_operator_count = 30'000;
 
+    /// @brief the default value of max_total_exchange_column_count().
+    static constexpr std::size_t default_max_total_exchange_column_count = 1'000'000;
+
     /**
      * @brief returns the maximum number of elements in the plan.
      * @details The elements are operators, their columns, and scalar expressions.
@@ -52,9 +55,24 @@ public:
         return max_intermediate_operator_count_;
     }
 
+    /**
+     * @brief returns the maximum total number of columns of all exchanges in the execution plan.
+     * @details This may also count columns which are finally removed from the exchanges.
+     * @return the limit, or empty if it is not limited
+     */
+    [[nodiscard]] value_type& max_total_exchange_column_count() noexcept {
+        return max_total_exchange_column_count_;
+    }
+
+    /// @copydoc max_total_exchange_column_count()
+    [[nodiscard]] value_type const& max_total_exchange_column_count() const noexcept {
+        return max_total_exchange_column_count_;
+    }
+
 private:
     value_type max_element_count_ { default_max_element_count };
     value_type max_intermediate_operator_count_ { default_max_intermediate_operator_count };
+    value_type max_total_exchange_column_count_ { default_max_total_exchange_column_count };
 };
 
 } // namespace yugawara

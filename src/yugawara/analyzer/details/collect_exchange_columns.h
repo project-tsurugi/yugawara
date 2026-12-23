@@ -1,5 +1,9 @@
 #pragma once
 
+#include <optional>
+
+#include <cstddef>
+
 #include <takatori/plan/graph.h>
 
 #include "exchange_column_info_map.h"
@@ -31,8 +35,12 @@ namespace yugawara::analyzer::details {
  *      (the succeeding stream_variable_rewriter will remove).
  *
  * @param graph the target incomplete step plan
+ * @param max_column_count the maximum total number of the exchange columns, or empty if it is not limited
+ * @throws query_size_limit_error if there are too many exchange columns
  * @return the exchange column information for the individual exchange operations
  */
-exchange_column_info_map collect_exchange_columns(::takatori::plan::graph_type& graph);
+exchange_column_info_map collect_exchange_columns(
+        ::takatori::plan::graph_type& graph,
+        std::optional<std::size_t> max_column_count = {});
 
 } // namespace yugawara::analyzer::details

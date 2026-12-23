@@ -24,6 +24,14 @@ template<class T>
             << string_builder::to_string));
 }
 
+::yugawara::query_size_limits& step_plan_builder_options::query_size_limits() noexcept {
+    return query_size_limits_;
+}
+
+::yugawara::query_size_limits const& step_plan_builder_options::query_size_limits() const noexcept {
+    return query_size_limits_;
+}
+
 void step_plan_builder_options::add(::takatori::relation::intermediate::join const& expr, join_info info) {
     if (auto [it, success] = join_hints_.emplace(std::addressof(expr), info); !success) {
         (void) it;

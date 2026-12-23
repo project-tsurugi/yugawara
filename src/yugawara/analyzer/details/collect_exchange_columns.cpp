@@ -1,6 +1,8 @@
 #include "collect_exchange_columns.h"
 
+#include <algorithm>
 #include <numeric>
+#include <optional>
 #include <unordered_map>
 
 #include <takatori/relation/graph.h>
@@ -18,6 +20,7 @@
 #include <yugawara/binding/variable_info_impl.h>
 
 #include "container_pool.h"
+#include "query_size_limit_error.h"
 
 namespace yugawara::analyzer::details {
 
@@ -71,9 +74,13 @@ class engine {
 public:
     using buffer_type = buffer_pool_type::value_type;
 
-    explicit engine(exchange_column_info_map& exchange_map, buffer_pool_type& buffer_pool) :
+    explicit engine(
+            exchange_column_info_map& exchange_map,
+            buffer_pool_type& buffer_pool,
+            std::optional<std::size_t> max_column_count) :
         exchange_map_ { exchange_map },
-        buffer_pool_ { buffer_pool }
+        buffer_pool_ { buffer_pool },
+        max_column_count_ { max_column_count }
     {}
 
     void operator()(::takatori::plan::process& step) {
@@ -276,6 +283,9 @@ public:
         auto&& columns = expr.columns();
         if (columns.empty()) {
             // no columns are defined, then we offer all available columns in the context
+            acquire(info, available_columns, [](auto&& column) -> auto&& {
+                return column;
+            });
             columns.reserve(available_columns.size());
             for (auto&& variable : available_columns) {
                 auto allocated = info.allocate(variable);
@@ -283,6 +293,9 @@ public:
             }
         } else {
             // columns already exist, but the destinations are still stream variables
+            acquire(info, columns, [](auto&& column) -> auto&& {
+                return column.destination();
+            });
             for (auto&& column : columns) {
                 BOOST_ASSERT(std::find( // NOLINT
                         available_columns.begin(),
@@ -347,6 +360,7 @@ public:
             rewrite_exchange_columns(info, aggregation.arguments()); // not destination
             {
                 auto origin = aggregation.destination();
+                acquire(1);
                 auto replacement = info.allocate(aggregation.destination());
                 aggregation.destination() = replacement;
                 mapping_buffer_.emplace_back(std::move(origin), std::move(replacement));
@@ -429,6 +443,8 @@ public:
 private:
     exchange_column_info_map& exchange_map_;
     buffer_pool_type& buffer_pool_;
+    std::optional<std::size_t> max_column_count_;
+    std::size_t total_column_count_ {};
     std::vector<relation::details::mapping_element> mapping_buffer_;
 
     ::tsl::hopscotch_set<plan::group const*> post_processed_;
@@ -465,6 +481,35 @@ private:
             auto&& next_expr = outputs.back().opposite()->owner();
             current = std::addressof(next_expr);
         }
+    }
+
+    // NOTE: must be before creating the columns, because the total may be in proportion to the square of the steps
+    template<class Columns, class Extractor>
+    void acquire(exchange_column_info const& info, Columns const& columns, Extractor const& extractor) {
+        if (!max_column_count_) {
+            return;
+        }
+        if (info.count() == 0) {
+            acquire(columns.size());
+            return;
+        }
+        // other offer operators may already have registered the same columns (e.g. UNION ALL)
+        acquire(static_cast<std::size_t>(std::count_if(columns.begin(), columns.end(), [&](auto&& column) {
+            return !info.find(extractor(column));
+        })));
+    }
+
+    void acquire(std::size_t count) {
+        total_column_count_ += count;
+        if (!max_column_count_ || total_column_count_ <= *max_column_count_) {
+            return;
+        }
+        throw_exception(query_size_limit_error {
+                string_builder {}
+                        << "the execution plan is too large: the total number of exchange columns"
+                        << " must be less than or equal to " << *max_column_count_
+                        << string_builder::to_string,
+        });
     }
 
     template<class Columns>
@@ -566,10 +611,12 @@ private:
 
 } // namespace
 
-exchange_column_info_map collect_exchange_columns(::takatori::plan::graph_type& graph) {
+exchange_column_info_map collect_exchange_columns(
+        ::takatori::plan::graph_type& graph,
+        std::optional<std::size_t> max_column_count) {
     exchange_column_info_map exchange_map {};
     buffer_pool_type buffer_pool {};
-    engine e { exchange_map, buffer_pool };
+    engine e { exchange_map, buffer_pool, max_column_count };
     plan::sort_from_upstream(
             graph,
             [&](plan::step& step) { plan::dispatch(e, step); });

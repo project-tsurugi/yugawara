@@ -222,6 +222,7 @@ private:
     plan::graph_type do_plan(relation::graph_type&& graph) {
         analyzer::step_plan_builder sub {};
         sub.options().runtime_features() = options_.runtime_features();
+        sub.options().query_size_limits() = options_.query_size_limits();
         return sub(std::move(graph));
     }
 };

@@ -7,6 +7,7 @@
 
 #include <takatori/util/optional_ptr.h>
 
+#include <yugawara/query_size_limits.h>
 #include <yugawara/runtime_feature.h>
 #include <yugawara/analyzer/join_info.h>
 #include <yugawara/analyzer/aggregate_info.h>
@@ -40,6 +41,15 @@ public:
 
     /// @copydoc runtime_features()
     [[nodiscard]] runtime_feature_set const& runtime_features() const noexcept;
+
+    /**
+     * @brief returns the limits of the query size.
+     * @return the limits
+     */
+    [[nodiscard]] ::yugawara::query_size_limits& query_size_limits() noexcept;
+
+    /// @copydoc query_size_limits()
+    [[nodiscard]] ::yugawara::query_size_limits const& query_size_limits() const noexcept;
 
     /**
      * @brief registers hint for the given join operation.
@@ -77,6 +87,7 @@ private:
     join_hint_map join_hints_;
     aggregate_hint_map aggregate_hints_;
     runtime_feature_set runtime_features_ { runtime_feature_all };
+    ::yugawara::query_size_limits query_size_limits_ {};
 };
 
 } // namespace yugawara::analyzer::details

@@ -43,6 +43,7 @@
 #include <yugawara/aggregate/configurable_provider.h>
 
 #include <yugawara/analyzer/details/collect_step_relations.h>
+#include <yugawara/analyzer/details/query_size_limit_error.h>
 
 #include <yugawara/testing/utils.h>
 
@@ -1667,6 +1668,109 @@ TEST_F(collect_exchange_columns_test, broadcast) {
     ASSERT_EQ(r3.keys().size(), 1);
     EXPECT_EQ(r3.keys()[0].variable(), e0c0);
     EXPECT_EQ(r3.keys()[0].value(), scalar::variable_reference(p1c0));
+}
+
+TEST_F(collect_exchange_columns_test, limit) {
+    /*
+     * [values - offer]:p0 -\
+     *                       [forward]:e0 - ...
+     * [values - offer]:p1 -/
+     * [values - offer]:p2 - [forward]:e1 - ...
+     */
+    auto build = [&](plan::graph_type& p) {
+        auto&& e0 = create_sink(p);
+        auto&& e1 = create_sink(p);
+        // the offers to the same exchange share the destinations
+        auto d0 = bindings.stream_variable("d0");
+        auto d1 = bindings.stream_variable("d1");
+        auto add = [&](plan::forward& exchange) {
+            auto&& p0 = p.insert(plan::process {});
+            auto c0 = bindings.stream_variable("c0");
+            auto c1 = bindings.stream_variable("c1");
+            auto& r0 = p0.operators().insert(relation::values { { c0, c1 }, {} });
+            auto& r1 = p0.operators().insert(offer {
+                    bindings(exchange),
+                    {
+                            { c0, d0 },
+                            { c1, d1 },
+                    },
+            });
+            r0.output() >> r1.input();
+        };
+        add(e0);
+        add(e0);
+        add(e1);
+        details::collect_step_relations(p);
+    };
+    {
+        plan::graph_type p;
+        build(p);
+        auto excs = details::collect_exchange_columns(p, 4);
+        EXPECT_EQ(excs.size(), 2);
+    }
+    {
+        plan::graph_type p;
+        build(p);
+        EXPECT_THROW(details::collect_exchange_columns(p, 3), query_size_limit_error);
+    }
+}
+
+TEST_F(collect_exchange_columns_test, limit_aggregate) {
+    /*
+     * [scan - offer]:p0 - [aggregate]:e0 - [take_group - flatten - emit]:p1
+     */
+    auto build = [&](plan::graph_type& p) {
+        auto c0 = bindings.stream_variable("c0");
+        auto c1 = bindings.stream_variable("c1");
+        auto a0 = bindings.stream_variable("a0");
+        auto&& p0 = p.insert(plan::process {});
+        auto&& p1 = p.insert(plan::process {});
+        auto&& e0 = p.insert(plan::aggregate {
+                {},
+                {},
+                { c0, },
+                {
+                        {
+                                bindings(agg0),
+                                { c1, },
+                                a0,
+                        }
+                },
+        });
+        auto& r0 = p0.operators().insert(relation::scan {
+                bindings(*i0),
+                {
+                        { t0c0, c0 },
+                        { t0c1, c1 },
+                },
+        });
+        auto& r1 = p0.operators().insert(offer {
+                bindings(e0),
+        });
+        auto& r2 = p1.operators().insert(take_group {
+                bindings(e0),
+        });
+        auto& r3 = p1.operators().insert(flatten {});
+        auto& r4 = p1.operators().insert(relation::emit {
+                a0,
+        });
+        r0.output() >> r1.input();
+        r2.output() >> r3.input();
+        r3.output() >> r4.input();
+        details::collect_step_relations(p);
+    };
+    // c0, c1, and the result of the aggregation
+    {
+        plan::graph_type p;
+        build(p);
+        auto excs = details::collect_exchange_columns(p, 3);
+        EXPECT_EQ(excs.size(), 1);
+    }
+    {
+        plan::graph_type p;
+        build(p);
+        EXPECT_THROW(details::collect_exchange_columns(p, 2), query_size_limit_error);
+    }
 }
 
 } // namespace yugawara::analyzer::details
