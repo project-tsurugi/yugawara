@@ -40,7 +40,6 @@
 #include <yugawara/extension/scalar/subquery.h>
 #include <yugawara/extension/scalar/exists.h>
 #include <yugawara/extension/scalar/quantified_compare.h>
-#include <yugawara/extension/relation/subquery.h>
 
 #include <yugawara/testing/utils.h>
 
@@ -2553,93 +2552,5 @@ TEST_F(rewrite_correlated_subquery_test, escape_existing) {
 
     EXPECT_EQ(query.output_column(), c1);
 }
-
-TEST_F(rewrite_correlated_subquery_test, relation_subquery) {
-    auto v0a = bindings.stream_variable("v0a");
-    auto v0p = bindings.frame_variable("v0p");
-
-    /* relation-subquery:g0
-     *   values[c0]:g0r0 --*
-     */
-    relation::graph_type g0 {};
-    auto g0c0 = bindings.stream_variable("g0c0");
-    g0.insert(relation::values {
-            {
-                    g0c0,
-            },
-            {
-                    { varref(v0p) },
-            },
-    });
-
-    /*
-     * subquery: (v0a) -> (v0p)
-     *   relation-subquery[c0]:r0 => c0
-     */
-    relation::graph_type g;
-    auto c0 = bindings.stream_variable("c0");
-    auto&& r0 = g.insert(extension::relation::subquery {
-            std::move(g0),
-            {
-                    { g0c0, c0 },
-            },
-    });
-
-    extension::scalar::subquery query {
-            std::move(g),
-            {
-                    { v0a, v0p },
-            },
-            c0,
-    };
-
-    auto result = rewrite_correlated_subquery(query);
-    ASSERT_TRUE(result) << print_support(result.diagnostics());
-
-    /*
-     * () -- relation-subquery:r0 => c0
-     */
-    ASSERT_EQ(query.query_graph().size(), 1);
-    ASSERT_TRUE(query.query_graph().contains(r0));
-
-    /* in g0:
-     *   () -- project[c0:=v0p]:j0 => c0
-     */
-    auto&& g0m = r0.query_graph();
-    ASSERT_EQ(g0m.size(), 1);
-
-    auto&& inputs = result.inputs();
-    ASSERT_EQ(inputs.size(), 1);
-
-    auto&& parameters = inputs[0].mappings();
-    ASSERT_EQ(parameters.size(), 1);
-    EXPECT_EQ(parameters[0].source(), v0p);
-    auto&& v0pm = parameters[0].destination();
-
-    auto&& j0 = downcast<relation::project>(inputs[0].input_port().owner());
-    EXPECT_TRUE(g0m.contains(j0));
-
-    EXPECT_FALSE(j0.input().opposite());
-    EXPECT_FALSE(j0.output().opposite());
-
-    ASSERT_EQ(j0.columns().size(), 1);
-    EXPECT_EQ(j0.columns()[0].variable(), g0c0);
-    EXPECT_EQ(j0.columns()[0].value(), varref(v0pm));
-
-    auto&& outputs = result.output_mappings();
-    ASSERT_EQ(outputs.size(), 1);
-    EXPECT_EQ(outputs[0].source(), v0p);
-    auto&& v0pmo = outputs[0].destination();
-
-    ASSERT_EQ(r0.mappings().size(), 2);
-    EXPECT_EQ(r0.mappings()[0].source(), g0c0);
-    EXPECT_EQ(r0.mappings()[0].destination(), c0);
-    EXPECT_EQ(r0.mappings()[1].source(), v0pm);
-    EXPECT_EQ(r0.mappings()[1].destination(), v0pmo);
-
-    EXPECT_EQ(query.output_column(), c0);
-}
-
-
 
 } // namespace yugawara::analyzer::details

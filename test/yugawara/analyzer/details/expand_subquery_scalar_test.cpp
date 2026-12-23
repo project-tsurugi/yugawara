@@ -1,5 +1,7 @@
 #include <yugawara/analyzer/details/expand_subquery.h>
 
+#include <unordered_set>
+
 #include <gtest/gtest.h>
 
 #include <takatori/type/primitive.h>
@@ -1724,7 +1726,7 @@ TEST_F(expand_subquery_scalar_test, relation_subquery) {
      */
     relation::graph_type g0 {};
     auto c0 = bindings.stream_variable("c0");
-    auto&& sv0 = g0.insert(relation::values {
+    g0.insert(relation::values {
             {
                     c0,
             },
@@ -1778,109 +1780,22 @@ TEST_F(expand_subquery_scalar_test, relation_subquery) {
      * values:sv0[->c0] --/
      */
     ASSERT_EQ(graph.size(), 6);
-    ASSERT_TRUE(graph.contains(sv0));
-    ASSERT_TRUE(graph.contains(sv1));
-    ASSERT_TRUE(graph.contains(r0));
     ASSERT_TRUE(graph.contains(re));
-    auto&& j0 = next<relation::intermediate::join>(r0.input());
-    EXPECT_GT(sv1.output(), j0.left());
-    EXPECT_GT(sv0.output(), j0.right());
     auto&& p0 = next<relation::project>(re.input());
-    EXPECT_GT(r0.output(), p0.input());
+    auto&& r0m = next<relation::filter>(p0.input());
+    auto&& j0 = next<relation::intermediate::join>(r0m.input());
+    auto&& sv1m = next<relation::values>(j0.left());
+    auto&& sv0m = next<relation::values>(j0.right());
 
-    EXPECT_EQ(r0.condition(), compare(wrap(c0), wrap(c1)));
-
-    ASSERT_EQ(p0.columns().size(), 2);
-    EXPECT_EQ(p0.columns()[0].value(), wrap(c0));
-    EXPECT_EQ(p0.columns()[0].variable(), c2);
-    EXPECT_EQ(p0.columns()[1].value(), wrap(c1));
-    EXPECT_EQ(p0.columns()[1].variable(), c3);
-
-    ASSERT_EQ(re.columns().size(), 2);
-    EXPECT_EQ(re.columns()[0].source(), c2);
-    EXPECT_EQ(re.columns()[1].source(), c3);
-}
-
-TEST_F(expand_subquery_scalar_test, relation_subquery_clone) {
-    /* inner query: g0
-     *   values:sv0 --*
-     */
-    relation::graph_type g0 {};
-    auto c0 = bindings.stream_variable("c0");
-    auto&& sv0 = g0.insert(relation::values {
-            {
-                    c0,
-            },
-            {},
-    });
-
-    /* inner query: g1
-     *   values:sv1 -- filter[g0]:r0 --*
-     */
-    relation::graph_type g1 {};
-    auto c1 = bindings.stream_variable("c1");
-    auto&& sv1 = g1.insert(relation::values {
-            {
-                    c1,
-            },
-            {},
-    });
-    auto&& r0 = g1.insert(relation::filter {
-            compare(
-                    extension::scalar::subquery { std::move(g0), c0 },
-                    wrap(c1)
-            ),
-    });
-    sv1.output() >> r0.input();
-
-    /* outer query: graph
-     *   subquery[g1]:r1 -- emit:re
-     */
-    relation::graph_type graph {};
-    auto c2 = bindings.stream_variable("c2");
-    auto c3 = bindings.stream_variable("c3");
-    auto&& r1 = graph.insert(extension::relation::subquery {
-            std::move(g1),
-            {
-                    { c0, c2 },
-                    { c1, c3 },
-            },
-            true, // cloned
-    });
-    auto&& re = graph.insert(relation::emit {
-            c2,
-            c3,
-    });
-    r1.output() >> re.input();
-
-    auto diagnostics = expand_subquery(graph);
-    ASSERT_TRUE(diagnostics.empty()) << print_support(diagnostics);
-
-    /*
-     * values:sv1[->c1] --\
-     *                     join:j0 -- filter:r0 -- project[c0->c2, c1->c3]:p0 -- emit[c2, c3]:re
-     * values:sv0[->c0] --/
-     */
-    ASSERT_EQ(graph.size(), 6);
-    ASSERT_TRUE(graph.contains(sv0));
-    ASSERT_TRUE(graph.contains(sv1));
-    ASSERT_TRUE(graph.contains(r0));
-    ASSERT_TRUE(graph.contains(re));
-    auto&& j0 = next<relation::intermediate::join>(r0.input());
-    EXPECT_GT(sv1.output(), j0.left());
-    EXPECT_GT(sv0.output(), j0.right());
-    auto&& p0 = next<relation::project>(re.input());
-    EXPECT_GT(r0.output(), p0.input());
-
-    ASSERT_EQ(sv0.columns().size(), 1);
-    auto&& c0m = sv0.columns()[0];
+    ASSERT_EQ(sv0m.columns().size(), 1);
+    auto&& c0m = sv0m.columns()[0];
     EXPECT_NE(c0m, c0);
 
-    ASSERT_EQ(sv1.columns().size(), 1);
-    auto&& c1m = sv1.columns()[0];
+    ASSERT_EQ(sv1m.columns().size(), 1);
+    auto&& c1m = sv1m.columns()[0];
     EXPECT_NE(c1m, c1);
 
-    EXPECT_EQ(r0.condition(), compare(wrap(c0m), wrap(c1m)));
+    EXPECT_EQ(r0m.condition(), compare(wrap(c0m), wrap(c1m)));
 
     ASSERT_EQ(p0.columns().size(), 2);
     EXPECT_EQ(p0.columns()[0].value(), wrap(c0m));
@@ -2570,6 +2485,232 @@ TEST_F(expand_subquery_scalar_test, correlation_multiple_inputs) {
     auto&& input_branch = next<relation::buffer>(distinct.output());
     ASSERT_EQ(input_branch.size(), 2);
     EXPECT_FALSE(input_branch.stop_with_primary());
+}
+
+TEST_F(expand_subquery_scalar_test, relation_subquery_only) {
+    /*
+     * WITH q AS (VALUES)
+     * SELECT c1, (TABLE q) AS c2 FROM (VALUES) AS rv(c1)
+     */
+
+    /* relation subquery: g0
+     *   values --*
+     */
+    relation::graph_type g0 {};
+    auto c0 = bindings.stream_variable("c0");
+    g0.insert(relation::values {
+            {
+                    c0,
+            },
+            {},
+    });
+
+    /* scalar subquery: g1
+     *   subquery[g0] --*
+     */
+    relation::graph_type g1 {};
+    auto s0 = bindings.stream_variable("s0");
+    g1.insert(extension::relation::subquery {
+            std::move(g0),
+            {
+                    { c0, s0 },
+            },
+    });
+
+    /* outer query: graph
+     *   values:rv -- project[g1->c2]:r0 -- emit:re
+     */
+    relation::graph_type graph {};
+    auto c1 = bindings.stream_variable("c1");
+    auto&& rv = graph.insert(relation::values {
+            {
+                    c1,
+            },
+            {},
+    });
+    auto c2 = bindings.stream_variable("c2");
+    auto&& r0 = graph.insert(relation::project {
+            relation::project::column {
+                    extension::scalar::subquery { std::move(g1), s0 },
+                    c2,
+            },
+    });
+    auto&& re = graph.insert(relation::emit {
+            c1,
+            c2,
+    });
+    rv.output() >> r0.input();
+    r0.output() >> re.input();
+
+    auto diagnostics = expand_subquery(graph);
+    ASSERT_TRUE(diagnostics.empty()) << print_support(diagnostics);
+
+    /*
+     * values:rv -------------------\
+     *                               join:j0 -- project[s0->c2]:r0 -- emit[c1, c2]:re
+     * values:v0 -- project[->s0]:e0 --/
+     */
+    ASSERT_EQ(graph.size(), 6);
+    ASSERT_TRUE(graph.contains(rv));
+    ASSERT_TRUE(graph.contains(r0));
+    ASSERT_TRUE(graph.contains(re));
+    auto&& j0 = next<relation::intermediate::join>(r0.input());
+    EXPECT_GT(rv.output(), j0.left());
+    auto&& e0 = next<relation::project>(j0.right());
+    auto&& v0 = next<relation::values>(e0.input());
+
+    ASSERT_EQ(v0.columns().size(), 1);
+    ASSERT_EQ(e0.columns().size(), 1);
+    EXPECT_EQ(e0.columns()[0].value(), wrap(v0.columns()[0]));
+    EXPECT_EQ(e0.columns()[0].variable(), s0);
+
+    ASSERT_EQ(r0.columns().size(), 1);
+    EXPECT_EQ(r0.columns()[0].value(), wrap(s0));
+    EXPECT_EQ(r0.columns()[0].variable(), c2);
+}
+
+TEST_F(expand_subquery_scalar_test, correlation_nested_relation_subquery) {
+    /*
+     * WITH
+     *   q0 AS (SELECT C0 FROM T0),
+     *   q1 AS (SELECT * FROM q0)
+     * SELECT
+     *   c3,
+     *   (
+     *      SELECT * FROM q1 WHERE q1.c2 = rv.c3
+     *   ) AS c4
+     * FROM (VALUES) AS rv(c3)
+     */
+
+    /* relation subquery: g0
+     *   scan --*
+     */
+    relation::graph_type g0 {};
+    auto c0 = bindings.stream_variable("c0");
+    g0.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { bindings(t0c0), c0 },
+            },
+            {},
+            {},
+            {},
+    });
+
+    /* relation subquery: g1
+     *   subquery[g0] --*
+     */
+    relation::graph_type g1 {};
+    auto c1 = bindings.stream_variable("c1");
+    g1.insert(extension::relation::subquery {
+            std::move(g0),
+            {
+                    { c0, c1 },
+            },
+            true, // is_clone
+    });
+
+    /* scalar subquery: g2
+     *   subquery[g1] -- filter[c2=p0] --*
+     */
+    relation::graph_type g2 {};
+    auto c2 = bindings.stream_variable("c2");
+    auto p0 = bindings.stream_variable("p0");
+    auto&& g2r0 = g2.insert(extension::relation::subquery {
+            std::move(g1),
+            {
+                    { c1, c2 },
+            },
+            true, // is_clone
+    });
+    auto&& g2r1 = g2.insert(relation::filter {
+            compare(varref(c2), varref(p0)),
+    });
+    g2r0.output() >> g2r1.input();
+
+    /* outer query: graph
+     *   values:rv -- project[g2->c4]:r0 -- emit:re
+     */
+    relation::graph_type graph {};
+    auto c3 = bindings.stream_variable("c3");
+    auto&& rv = graph.insert(relation::values {
+            {
+                    c3,
+            },
+            {},
+    });
+    auto c4 = bindings.stream_variable("c4");
+    auto&& r0 = graph.insert(relation::project {
+            relation::project::column {
+                    extension::scalar::subquery {
+                            std::move(g2),
+                            {
+                                    { c3, p0 },
+                            },
+                            c2,
+                    },
+                    c4,
+            },
+    });
+    auto&& re = graph.insert(relation::emit {
+            c3,
+            c4,
+    });
+    rv.output() >> r0.input();
+    r0.output() >> re.input();
+
+    auto diagnostics = expand_subquery(graph);
+    ASSERT_TRUE(diagnostics.empty()) << print_support(diagnostics);
+
+    /*
+     *                              +-- *1 --+
+     *                             /          \
+     * values:rv[->c3] -- buffer -+------------+-join -- project[c2->c4]:r0 -- emit[c3, c4]:re
+     *
+     * *1:
+     *   ~~ escape -- distinct -- escape --\
+     *                                      join:j0 -- project:e0 -- project:e1 -- filter:f0 ~~
+     *                             scan:s0 --/
+     */
+    // no relation subqueries are left, and each stream variable is declared only once in scan, project, and escape
+    std::unordered_set<descriptor::variable> declared {};
+    for (auto&& expr : graph) {
+        EXPECT_NE(expr.kind(), relation::expression_kind::extension) << expr;
+        if (auto* scan = downcast<relation::scan>(&expr)) {
+            for (auto&& column : scan->columns()) {
+                EXPECT_TRUE(declared.emplace(column.destination()).second) << column.destination();
+            }
+        } else if (auto* project = downcast<relation::project>(&expr)) {
+            for (auto&& column : project->columns()) {
+                EXPECT_TRUE(declared.emplace(column.variable()).second) << column.variable();
+            }
+        } else if (auto* escape = downcast<relation::intermediate::escape>(&expr)) {
+            for (auto&& mapping : escape->mappings()) {
+                EXPECT_TRUE(declared.emplace(mapping.destination()).second) << mapping.destination();
+            }
+        }
+    }
+    ASSERT_TRUE(graph.contains(rv));
+    ASSERT_TRUE(graph.contains(r0));
+    ASSERT_TRUE(graph.contains(re));
+    auto&& join = next<relation::intermediate::join>(r0.input());
+    auto&& f0 = next<relation::filter>(join.right());
+    auto&& e1 = next<relation::project>(f0.input());
+    auto&& e0 = next<relation::project>(e1.input());
+    auto&& j0 = next<relation::intermediate::join>(e0.input());
+    auto&& s0 = next<relation::scan>(j0.right());
+
+    // each relation subquery is connected with its own variables
+    ASSERT_EQ(s0.columns().size(), 1);
+    ASSERT_EQ(e0.columns().size(), 1);
+    ASSERT_EQ(e1.columns().size(), 1);
+    EXPECT_EQ(e0.columns()[0].value(), wrap(s0.columns()[0].destination()));
+    EXPECT_EQ(e1.columns()[0].value(), wrap(e0.columns()[0].variable()));
+    EXPECT_EQ(e1.columns()[0].variable(), c2);
+
+    ASSERT_EQ(r0.columns().size(), 1);
+    EXPECT_EQ(r0.columns()[0].value(), wrap(c2));
+    EXPECT_EQ(r0.columns()[0].variable(), c4);
 }
 
 TEST_F(expand_subquery_scalar_test, scalar_subquery_nesting_in_correlation) {

@@ -1,9 +1,10 @@
 #pragma once
 
-#include <takatori/relation/graph.h>
-#include <takatori/plan/graph.h>
+#include <vector>
 
-#include <yugawara/extension/relation/subquery.h>
+#include <takatori/relation/graph.h>
+#include <takatori/relation/details/mapping_element.h>
+#include <takatori/plan/graph.h>
 
 #include "exchange_column_info_map.h"
 #include "stream_variable_rewriter_context.h"
@@ -23,19 +24,26 @@ void rewrite_stream_variables(
         ::takatori::plan::graph_type& graph);
 
 /**
- * @brief rewrite all stream variables in the given subquery.
- * @details this does not rewrite variables recursively, that is,
- *      the nested relation subqueries will keep their original variables.
- *      Therefore, other than relation subqueries, scalar or predicate, will be rewritten their variables.
- * @param subquery the target subquery
+ * @brief rewrites all stream variables in the given query graph, and the references to them in the given mappings.
+ * @details Each stream variable declared in the graph is replaced with a new individual one, or removed if it is unused.
+ *      The query graphs of scalar subqueries and predicates (e.g. `EXISTS`) in the graph are also rewritten.
+ *      On the other hand, the query graphs of relation subqueries in the graph are left untouched:
+ *      only the destinations of their mappings are rewritten.
+ * @param graph the target query graph
+ * @param mappings the mappings from the output columns of the graph:
+ *      their sources are rewritten, and their destinations are left untouched
+ * @throws std::domain_error if the graph or the mappings refer to stream variables which the graph does not declare
  */
-void rewrite_stream_variables(extension::relation::subquery& subquery);
+void rewrite_stream_variables(
+        ::takatori::relation::graph_type& graph,
+        std::vector<::takatori::relation::details::mapping_element>& mappings);
 
 /**
- * @brief rewrite all stream variables in the given query graph.
- * @details this does not rewrite variables recursively, that is,
- *      the nested relation subqueries will keep their original variables.
- *      Therefore, other than relation subqueries, scalar or predicate, will be rewritten their variables.
+ * @brief rewrites all stream variables in the given query graph.
+ * @details Each stream variable declared in the graph is replaced with a new individual one, or removed if it is unused.
+ *      The query graphs of scalar subqueries and predicates (e.g. `EXISTS`) in the graph are also rewritten.
+ *      On the other hand, the query graphs of relation subqueries in the graph are left untouched:
+ *      only the destinations of their mappings are rewritten.
  * @param context the context for stream variable rewriting, which will be updated by this operation
  * @param graph the target query graph
  */

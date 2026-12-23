@@ -585,18 +585,20 @@ void rewrite_stream_variables(
             });
 }
 
-void rewrite_stream_variables(extension::relation::subquery& subquery) {
+void rewrite_stream_variables(
+        relation::graph_type& graph,
+        std::vector<relation::details::mapping_element>& mappings) {
     stream_variable_rewriter_context context {};
     exchange_column_info_map exchange_map {};
     scalar_expression_variable_rewriter scalar_rewriter {};
     engine e { exchange_map, context, scalar_rewriter, false };
 
-    for (auto&& mapping : subquery.mappings()) {
+    for (auto&& mapping : mappings) {
         context.rewrite_use(mapping.source());
     }
 
     relation::sort_from_downstream(
-            subquery.query_graph(),
+            graph,
             [&](relation::expression& expr) {
                 e.process(expr);
             });

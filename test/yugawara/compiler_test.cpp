@@ -2108,7 +2108,7 @@ TEST_F(compiler_test, feat_cte) {
     auto c0 = bindings.stream_variable("c0");
     auto c1 = bindings.stream_variable("c1");
     auto c2 = bindings.stream_variable("c2");
-    auto&& r0 = subgragh.insert(relation::scan {
+    subgragh.insert(relation::scan {
             bindings(*i0),
             {
                     { bindings(t0c0), c0 },
@@ -2139,11 +2139,11 @@ TEST_F(compiler_test, feat_cte) {
      *   r2:emit x0
      */
     ASSERT_EQ(c.execution_plan().size(), 1);
-    auto&& p0 = find(c.execution_plan(), r0);
+    auto&& p0 = find(c.execution_plan(), r2);
 
     ASSERT_EQ(p0.operators().size(), 2);
-    ASSERT_TRUE(p0.operators().contains(r0));
     ASSERT_TRUE(p0.operators().contains(r2));
+    auto&& r0 = next<relation::scan>(r2.input());
 
     ASSERT_EQ(r0.columns().size(), 1);
     EXPECT_EQ(r0.columns()[0].source(), bindings(t0c0));

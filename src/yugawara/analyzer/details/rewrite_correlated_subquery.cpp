@@ -17,7 +17,6 @@
 #include <takatori/relation/intermediate/dispatch.h>
 
 #include <takatori/util/assertion.h>
-#include <takatori/util/downcast.h>
 #include <takatori/util/exception.h>
 #include <takatori/util/optional_ptr.h>
 #include <takatori/util/string_builder.h>
@@ -31,8 +30,6 @@
 #include <yugawara/extension/scalar/exists.h>
 #include <yugawara/extension/scalar/quantified_compare.h>
 
-#include <yugawara/extension/relation/extension_id.h>
-#include <yugawara/extension/relation/subquery.h>
 
 namespace yugawara::analyzer::details {
 
@@ -43,7 +40,6 @@ namespace relation = ::takatori::relation;
 using ::takatori::util::optional_ptr;
 using ::takatori::util::string_builder;
 using ::takatori::util::throw_exception;
-using ::takatori::util::unsafe_downcast;
 
 using diagnostic_code_type = rewrite_correlated_subquery_result::diagnostic_code_type;
 using diagnostic_type = rewrite_correlated_subquery_result::diagnostic_type;
@@ -418,34 +414,15 @@ public:
         schedule_next(std::move(task), expr.input());
     }
 
-    void operator()(::takatori::relation::intermediate::extension& expr, inspector_task& task) {
-        switch (expr.extension_id()) {
-            case extension::relation::subquery::extension_tag:
-                operator()(unsafe_downcast<extension::relation::subquery&>(expr), task);
-                break;
-            default:
-                throw_exception(std::domain_error {
-                    string_builder {}
-                            << "unknown extension of relation expression: "
-                            << "extension_id=" << expr.extension_id()
-                            << string_builder::to_string
-                });
-        }
-    }
-
-    void operator()(extension::relation::subquery& expr, inspector_task& task) {
-        if (expr.is_clone()) {
-            throw_exception(std::logic_error { "unhandled cloned table subquery" });
-        }
-        auto output = expr.find_output_port();
-        if (!output) {
-            throw_exception(std::logic_error { "unhandled table subquery without output" });
-        }
-        // split task because subgraph is orphaned
-        auto required = task.required();
-        auto parent = std::make_shared<inspector_task>(std::move(task));
-        all_tasks_.emplace_back(parent);
-        work_list_.emplace_back(std::move(parent), output->owner(), 0, required);
+    void operator()(::takatori::relation::intermediate::extension const& expr, inspector_task const& task) const {
+        // NOTE: relation subqueries are already expanded here
+        (void) task;
+        throw_exception(std::domain_error {
+            string_builder {}
+                    << "unknown extension of relation expression: "
+                    << "extension_id=" << expr.extension_id()
+                    << string_builder::to_string
+        });
     }
 
     // scalar expressions
@@ -1227,39 +1204,15 @@ public:
         }
     }
 
-    void operator()(::takatori::relation::intermediate::extension& expr, rewriter_context& context) {
-        switch (expr.extension_id()) {
-            case extension::relation::subquery::extension_tag:
-                operator()(unsafe_downcast<extension::relation::subquery&>(expr), context);
-                break;
-            default:
-                throw_exception(std::domain_error {
-                    string_builder {}
-                            << "unknown extension of relation expression: "
-                            << "extension_id=" << expr.extension_id()
-                            << string_builder::to_string
-                });
-        }
-    }
-
-    void operator()(extension::relation::subquery& expr, rewriter_context& context) {
-        BOOST_ASSERT(context.empty());
-        auto&& upstream_context = get_upstream_context(context, 0);
-
-        auto&& query_output_mappings = expr.mappings();
-        for (auto&& mapping : query_output_mappings) {
-            upstream_context.replace(mapping.source());
-        }
-
-        // expose parameters from relation subquery
-        context.mappings() = upstream_context.mappings();
-        query_output_mappings.reserve(query_output_mappings.size() + parameters_.size());
-        for (auto&& parameter : parameters_) {
-            auto source = context.get(parameter);
-            auto destination = context.get(parameter);
-            context.redeclare(parameter, destination);
-            query_output_mappings.emplace_back(std::move(source), std::move(destination));
-        }
+    void operator()(::takatori::relation::intermediate::extension const& expr, rewriter_context const& context) const {
+        // NOTE: relation subqueries are already expanded here
+        (void) context;
+        throw_exception(std::domain_error {
+            string_builder {}
+                    << "unknown extension of relation expression: "
+                    << "extension_id=" << expr.extension_id()
+                    << string_builder::to_string
+        });
     }
 
     // scalar expressions

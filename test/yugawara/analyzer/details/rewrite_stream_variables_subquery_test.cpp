@@ -17,6 +17,7 @@
 
 #include <yugawara/binding/factory.h>
 #include <yugawara/extension/relation/fence.h>
+#include <yugawara/extension/relation/subquery.h>
 
 #include <yugawara/testing/utils.h>
 
@@ -27,7 +28,16 @@ using namespace ::yugawara::testing;
 
 class rewrite_stream_variables_subquery_test : public ::testing::Test {
 protected:
+    struct subquery_body {
+        relation::graph_type graph;
+        std::vector<relation::details::mapping_element> mappings;
+    };
+
     binding::factory bindings;
+
+    static void rewrite(subquery_body& q) {
+        rewrite_stream_variables(q.graph, q.mappings);
+    }
 };
 
 TEST_F(rewrite_stream_variables_subquery_test, simple) {
@@ -44,19 +54,19 @@ TEST_F(rewrite_stream_variables_subquery_test, simple) {
     });
 
     auto s0 = bindings.stream_variable("s0");
-    extension::relation::subquery q0 {
+    subquery_body q0 {
             std::move(g0),
             {
                     { c0, s0 },
             },
     };
 
-    rewrite_stream_variables(q0);
+    rewrite(q0);
 
-    auto c0m = q0.mappings()[0].source();
+    auto c0m = q0.mappings[0].source();
     EXPECT_NE(c0m, c0);
 
-    EXPECT_EQ(q0.mappings()[0].destination(), s0);
+    EXPECT_EQ(q0.mappings[0].destination(), s0);
 
     ASSERT_EQ(r0.columns().size(), 1);
     EXPECT_EQ(r0.columns()[0], c0m);
@@ -78,19 +88,19 @@ TEST_F(rewrite_stream_variables_subquery_test, fence) {
     r0.output() >> r1.input();
 
     auto s0 = bindings.stream_variable("s0");
-    extension::relation::subquery q0 {
+    subquery_body q0 {
             std::move(g0),
             {
                     { c0, s0 },
             },
     };
 
-    rewrite_stream_variables(q0);
+    rewrite(q0);
 
-    auto c0m = q0.mappings()[0].source();
+    auto c0m = q0.mappings[0].source();
     EXPECT_NE(c0m, c0);
 
-    EXPECT_EQ(q0.mappings()[0].destination(), s0);
+    EXPECT_EQ(q0.mappings[0].destination(), s0);
 
     ASSERT_EQ(r0.columns().size(), 1);
     EXPECT_EQ(r0.columns()[0], c0m);
@@ -128,7 +138,7 @@ TEST_F(rewrite_stream_variables_subquery_test, join) {
 
     auto s0 = bindings.stream_variable("s0");
     auto s1 = bindings.stream_variable("s1");
-    extension::relation::subquery q0 {
+    subquery_body q0 {
             std::move(g0),
             {
                     { c0, s0 },
@@ -136,11 +146,11 @@ TEST_F(rewrite_stream_variables_subquery_test, join) {
             },
     };
 
-    rewrite_stream_variables(q0);
+    rewrite(q0);
 
-    ASSERT_EQ(q0.mappings().size(), 2);
-    auto c0m = q0.mappings()[0].source();
-    auto c1m = q0.mappings()[1].source();
+    ASSERT_EQ(q0.mappings.size(), 2);
+    auto c0m = q0.mappings[0].source();
+    auto c1m = q0.mappings[1].source();
     EXPECT_NE(c0m, c0);
     EXPECT_NE(c1m, c1);
 
@@ -182,17 +192,17 @@ TEST_F(rewrite_stream_variables_subquery_test, aggregate) {
     i0.output() >> r0.input();
 
     auto s0 = bindings.stream_variable("s0");
-    extension::relation::subquery q0 {
+    subquery_body q0 {
             std::move(g0),
             {
                     { c4, s0 },
             },
     };
 
-    rewrite_stream_variables(q0);
+    rewrite(q0);
 
-    ASSERT_EQ(q0.mappings().size(), 1);
-    auto c4m = q0.mappings()[0].source();
+    ASSERT_EQ(q0.mappings.size(), 1);
+    auto c4m = q0.mappings[0].source();
     EXPECT_NE(c4m, c4);
 
     ASSERT_EQ(r0.group_keys().size(), 1);
@@ -239,17 +249,17 @@ TEST_F(rewrite_stream_variables_subquery_test, distinct) {
     i0.output() >> r0.input();
 
     auto s0 = bindings.stream_variable("s0");
-    extension::relation::subquery q0 {
+    subquery_body q0 {
             std::move(g0),
             {
                     { c1, s0 },
             },
     };
 
-    rewrite_stream_variables(q0);
+    rewrite(q0);
 
-    ASSERT_EQ(q0.mappings().size(), 1);
-    auto c1m = q0.mappings()[0].source();
+    ASSERT_EQ(q0.mappings.size(), 1);
+    auto c1m = q0.mappings[0].source();
     EXPECT_NE(c1m, c1);
 
     ASSERT_EQ(r0.group_keys().size(), 1);
@@ -291,17 +301,17 @@ TEST_F(rewrite_stream_variables_subquery_test, limit) {
     i0.output() >> r0.input();
 
     auto s0 = bindings.stream_variable("s0");
-    extension::relation::subquery q0 {
+    subquery_body q0 {
             std::move(g0),
             {
                     { c2, s0 },
             },
     };
 
-    rewrite_stream_variables(q0);
+    rewrite(q0);
 
-    ASSERT_EQ(q0.mappings().size(), 1);
-    auto c2m = q0.mappings()[0].source();
+    ASSERT_EQ(q0.mappings.size(), 1);
+    auto c2m = q0.mappings[0].source();
     EXPECT_NE(c2m, c2);
 
     ASSERT_EQ(r0.group_keys().size(), 1);
@@ -351,17 +361,17 @@ TEST_F(rewrite_stream_variables_subquery_test, union_all) {
     i1.output() >> r0.right();
 
     auto s0 = bindings.stream_variable("s0");
-    extension::relation::subquery q0 {
+    subquery_body q0 {
             std::move(g0),
             {
                     { c4, s0 },
             },
     };
 
-    rewrite_stream_variables(q0);
+    rewrite(q0);
 
-    ASSERT_EQ(q0.mappings().size(), 1);
-    auto c4m = q0.mappings()[0].source();
+    ASSERT_EQ(q0.mappings.size(), 1);
+    auto c4m = q0.mappings[0].source();
     EXPECT_NE(c4m, c4);
 
     ASSERT_EQ(r0.mappings().size(), 1);
@@ -410,17 +420,17 @@ TEST_F(rewrite_stream_variables_subquery_test, union_distinct) {
     i1.output() >> r0.right();
 
     auto s0 = bindings.stream_variable("s0");
-    extension::relation::subquery q0 {
+    subquery_body q0 {
             std::move(g0),
             {
                     { c4, s0 },
             },
     };
 
-    rewrite_stream_variables(q0);
+    rewrite(q0);
 
-    ASSERT_EQ(q0.mappings().size(), 1);
-    auto c4m = q0.mappings()[0].source();
+    ASSERT_EQ(q0.mappings.size(), 1);
+    auto c4m = q0.mappings[0].source();
     EXPECT_NE(c4m, c4);
 
     ASSERT_EQ(r0.mappings().size(), 2);
@@ -472,17 +482,17 @@ TEST_F(rewrite_stream_variables_subquery_test, intersection) {
     i1.output() >> r0.right();
 
     auto s0 = bindings.stream_variable("s0");
-    extension::relation::subquery q0 {
+    subquery_body q0 {
             std::move(g0),
             {
                     { c1, s0 },
             },
     };
 
-    rewrite_stream_variables(q0);
+    rewrite(q0);
 
-    ASSERT_EQ(q0.mappings().size(), 1);
-    auto c1m = q0.mappings()[0].source();
+    ASSERT_EQ(q0.mappings.size(), 1);
+    auto c1m = q0.mappings[0].source();
     EXPECT_NE(c1m, c1);
 
     ASSERT_EQ(r0.group_key_pairs().size(), 1);
@@ -529,17 +539,17 @@ TEST_F(rewrite_stream_variables_subquery_test, difference) {
     i1.output() >> r0.right();
 
     auto s0 = bindings.stream_variable("s0");
-    extension::relation::subquery q0 {
+    subquery_body q0 {
             std::move(g0),
             {
                     { c1, s0 },
             },
     };
 
-    rewrite_stream_variables(q0);
+    rewrite(q0);
 
-    ASSERT_EQ(q0.mappings().size(), 1);
-    auto c1m = q0.mappings()[0].source();
+    ASSERT_EQ(q0.mappings.size(), 1);
+    auto c1m = q0.mappings[0].source();
     EXPECT_NE(c1m, c1);
 
     ASSERT_EQ(r0.group_key_pairs().size(), 1);
@@ -576,17 +586,17 @@ TEST_F(rewrite_stream_variables_subquery_test, escape) {
     i0.output() >> r0.input();
 
     auto s0 = bindings.stream_variable("s0");
-    extension::relation::subquery q0 {
+    subquery_body q0 {
             std::move(g0),
             {
                     { c2, s0 },
             },
     };
 
-    rewrite_stream_variables(q0);
+    rewrite(q0);
 
-    ASSERT_EQ(q0.mappings().size(), 1);
-    auto c2m = q0.mappings()[0].source();
+    ASSERT_EQ(q0.mappings.size(), 1);
+    auto c2m = q0.mappings[0].source();
     EXPECT_NE(c2m, c2);
 
     ASSERT_EQ(r0.mappings().size(), 1);
@@ -624,19 +634,19 @@ TEST_F(rewrite_stream_variables_subquery_test, subquery) {
     });
 
     auto s1 = bindings.stream_variable("s1");
-    extension::relation::subquery q1 {
+    subquery_body q1 {
             std::move(g1),
             {
                     { s0, s1 },
             },
     };
 
-    rewrite_stream_variables(q1);
+    rewrite(q1);
 
-    ASSERT_EQ(q1.mappings().size(), 1);
-    auto s0m = q1.mappings()[0].source();
+    ASSERT_EQ(q1.mappings.size(), 1);
+    auto s0m = q1.mappings[0].source();
     EXPECT_NE(s0m, s0);
-    EXPECT_EQ(q1.mappings()[0].destination(), s1);
+    EXPECT_EQ(q1.mappings[0].destination(), s1);
 
     ASSERT_EQ(q0.mappings().size(), 1);
     EXPECT_EQ(q0.mappings()[0].source(), c0);

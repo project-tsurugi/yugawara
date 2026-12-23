@@ -34,6 +34,7 @@
 #include <yugawara/extension/scalar/subquery.h>
 #include <yugawara/extension/scalar/exists.h>
 #include <yugawara/extension/scalar/quantified_compare.h>
+#include <yugawara/extension/subquery_util.h>
 
 #include <yugawara/analyzer/balanced_binary.h>
 #include <yugawara/analyzer/intermediate_plan_normalizer_code.h>
@@ -81,20 +82,6 @@ public:
     expand_subquery_command& operator=(const expand_subquery_command&) = delete;
     expand_subquery_command(expand_subquery_command&&) = delete;
     expand_subquery_command& operator=(expand_subquery_command&&) = delete;
-};
-
-class expand_relation_subquery_command final : public expand_subquery_command {
-public:
-    explicit expand_relation_subquery_command(extension::relation::subquery& target) :
-        target_ { target }
-    {}
-
-    [[nodiscard]] extension::relation::subquery& target() noexcept {
-        return target_;
-    }
-
-private:
-    extension::relation::subquery& target_;
 };
 
 class expand_scalar_expression_command : public expand_subquery_command {
@@ -237,14 +224,13 @@ private:
 };
 
 enum class collection_flag {
-    relation_subquery,
     scalar_subquery,
     correlated_subquery,
 };
 
 using collection_flag_set = ::takatori::util::enum_set<
         collection_flag,
-        collection_flag::relation_subquery,
+        collection_flag::scalar_subquery,
         collection_flag::correlated_subquery>;
 
 enum class insertion_context_kind {
@@ -763,15 +749,39 @@ public:
     }
 
     void operator()(extension::relation::subquery& expr, collection_flag_set flags) {
-        if (expr.is_clone()) {
-            // NOTE: if this is a clone, the variables in the subquery may be shared with another subquery.
-            rewrite_stream_variables(expr);
-            expr.is_clone() = false;
+        auto&& graph = expr.owner();
+
+        // NOTE: the original graph may be shared with other subqueries, so we use a copy with individual variables.
+        // The nested subqueries in it still share their graphs here, and they will be expanded later.
+        ::takatori::relation::graph_type body {};
+        ::takatori::relation::merge_into(expr.query_graph(), body);
+        auto mappings = std::move(expr.mappings());
+        rewrite_stream_variables(body, mappings);
+
+        auto subquery_output = extension::find_output_port_internal<
+                ::takatori::relation::expression::output_port_type>(body);
+        if (!subquery_output) {
+            throw_exception(std::domain_error { "subquery has no output port" });
         }
-        commands_.emplace_back(std::make_unique<expand_relation_subquery_command>(expr));
-        auto next_flags = flags;
-        next_flags.insert(collection_flag::relation_subquery);
-        add_worklist(expr.query_graph(), next_flags);
+
+        std::vector<::takatori::relation::project::column> columns {};
+        columns.reserve(mappings.size());
+        for (auto&& mapping : mappings) {
+            columns.emplace_back(
+                std::make_unique<::takatori::scalar::variable_reference>(std::move(mapping.source())),
+                std::move(mapping.destination())
+            );
+        }
+        auto&& project = graph.emplace<::takatori::relation::project>(std::move(columns));
+        project.input().connect_to(*subquery_output);
+        // NOTE: the output is still open if this is the last operator of the scalar subquery (e.g. `EXISTS (TABLE q)`)
+        if (auto downstream = expr.output().opposite()) {
+            downstream->reconnect_to(project.output());
+        }
+
+        add_worklist(body, flags);
+        ::takatori::relation::merge_into(std::move(body), graph);
+        graph.erase(expr);
     }
 
     // ---- scalar expressions
@@ -1335,10 +1345,6 @@ private:
 class processor {
 public:
     void process(expand_subquery_command& command) {
-        if (auto* cmd = downcast<expand_relation_subquery_command>(&command)) {
-            process(*cmd);
-            return;
-        }
         if (auto* cmd = downcast<expand_scalar_subquery_command>(&command)) {
             process(*cmd);
             return;
@@ -1360,38 +1366,6 @@ public:
 
     [[nodiscard]] std::vector<diagnostic_type>& diagnostics() noexcept {
         return diagnostics_;
-    }
-
-    void process(expand_relation_subquery_command& command) {
-        auto&& expr = command.target();
-        auto&& graph = expr.owner();
-
-        // NOTE: rewrite variables before come here
-        BOOST_ASSERT(!expr.is_clone()); // NOLINT
-
-        std::vector<::takatori::relation::project::column> mappings {};
-        mappings.reserve(expr.mappings().size());
-        for (auto&& mapping : expr.mappings()) {
-            mappings.emplace_back(
-                std::make_unique<::takatori::scalar::variable_reference>(std::move(mapping.source())),
-                std::move(mapping.destination())
-            );
-        }
-        auto&& escape = graph.emplace<::takatori::relation::project>(std::move(mappings));
-
-        auto subquery_output = expr.find_output_port();
-        if (!subquery_output) {
-            throw_exception(std::domain_error { "subquery has no output port" });
-        }
-        auto&& downstream = expr.output().opposite();
-        if (!downstream) {
-            throw_exception(std::domain_error { "dangling subquery" });
-        }
-        escape.input().connect_to(*subquery_output);
-        downstream->reconnect_to(escape.output());
-
-        ::takatori::relation::merge_into(std::move(expr.query_graph()), graph);
-        graph.erase(expr);
     }
 
     void process(expand_scalar_subquery_command& command) {

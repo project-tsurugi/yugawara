@@ -88,7 +88,7 @@ protected:
 TEST_F(intermediate_plan_normalizer_test, relation_subquery) {
     relation::graph_type inner;
     auto c0 = bindings.stream_variable("c0");
-    auto&& in = inner.insert(relation::scan {
+    inner.insert(relation::scan {
             bindings(*i0),
             {
                     { bindings(t0c0), c0 },
@@ -102,7 +102,6 @@ TEST_F(intermediate_plan_normalizer_test, relation_subquery) {
             {
                     { c0, o0 },
             },
-            true,
     });
     auto&& out = r.insert(relation::emit { o0 });
     subquery.output() >> out.input();
@@ -112,9 +111,9 @@ TEST_F(intermediate_plan_normalizer_test, relation_subquery) {
     ASSERT_TRUE(diagnostics.empty()) << print_support(diagnostics);
 
     ASSERT_EQ(r.size(), 3);
-    ASSERT_TRUE(r.contains(in));
     ASSERT_TRUE(r.contains(out));
-    auto&& project = next<relation::project>(in.output());
+    auto&& project = next<relation::project>(out.input());
+    auto&& in = next<relation::scan>(project.input());
 
     ASSERT_EQ(in.columns().size(), 1);
     EXPECT_EQ(in.columns()[0].source(), bindings(t0c0));
