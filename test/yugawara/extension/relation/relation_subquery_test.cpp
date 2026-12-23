@@ -98,12 +98,56 @@ TEST_F(relation_subquery_test, clone) {
     ASSERT_TRUE(output);
     EXPECT_EQ(output->owner().kind(), ::takatori::relation::values::tag);
     EXPECT_TRUE(copy->query_graph().contains(output->owner()));
-    EXPECT_FALSE(expr.query_graph().contains(output->owner()));
+
+    // the copy shares the query graph
+    EXPECT_EQ(copy->shared_query_graph(), expr.shared_query_graph());
 
     ASSERT_EQ(copy->mappings().size(), 1);
     EXPECT_EQ(expr.mappings(), copy->mappings());
 
     EXPECT_TRUE(copy->is_clone());
+}
+
+TEST_F(relation_subquery_test, shared) {
+    auto i0 = bindings.stream_variable("i0");
+    auto o0 = bindings.stream_variable("o0");
+    auto o1 = bindings.stream_variable("o1");
+
+    ::takatori::relation::graph_type graph;
+    graph.insert(::takatori::relation::values {
+            {
+                    i0,
+            },
+            {
+                    {
+                            constant(1),
+                    },
+            },
+    });
+    auto shared = std::make_shared<::takatori::relation::graph_type const>(std::move(graph));
+    subquery a {
+            shared,
+            {
+                    { i0, o0 },
+            },
+    };
+    subquery b {
+            shared,
+            {
+                    { i0, o1 },
+            },
+    };
+    EXPECT_EQ(std::addressof(a.query_graph()), shared.get());
+    EXPECT_EQ(std::addressof(b.query_graph()), shared.get());
+
+    auto output = a.find_output_port();
+    ASSERT_TRUE(output);
+    EXPECT_TRUE(shared->contains(output->owner()));
+
+    ASSERT_EQ(a.mappings().size(), 1);
+    EXPECT_EQ(a.mappings()[0].destination(), o0);
+    ASSERT_EQ(b.mappings().size(), 1);
+    EXPECT_EQ(b.mappings()[0].destination(), o1);
 }
 
 TEST_F(relation_subquery_test, output) {

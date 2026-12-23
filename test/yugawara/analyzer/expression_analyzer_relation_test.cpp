@@ -902,6 +902,42 @@ TEST_F(expression_analyzer_relation_test, extension_subquery) {
     EXPECT_EQ(type(o1), t::int8());
 }
 
+TEST_F(expression_analyzer_relation_test, extension_subquery_shared) {
+    auto i0 = bindings.stream_variable("i0");
+    auto o0 = bindings.stream_variable("o0");
+    auto o1 = bindings.stream_variable("o1");
+
+    r::graph_type graph {};
+    graph.insert(r::values {
+            { i0, },
+            {
+                    {
+                            vref { decl(t::int4 {}) },
+                    },
+            },
+    });
+    auto shared = std::make_shared<r::graph_type const>(std::move(graph));
+    extension::relation::subquery e0 {
+            shared,
+            {
+                    { i0, o0, },
+            },
+    };
+    extension::relation::subquery e1 {
+            shared,
+            {
+                    { i0, o1, },
+            },
+    };
+    ASSERT_TRUE(analyzer.resolve(e0, true, false, repo)) << *this;
+    ASSERT_TRUE(analyzer.resolve(e1, true, false, repo)) << *this;
+    EXPECT_TRUE(ok());
+
+    EXPECT_EQ(type(i0), t::int4());
+    EXPECT_EQ(type(o0), t::int4());
+    EXPECT_EQ(type(o1), t::int4());
+}
+
 TEST_F(expression_analyzer_relation_test, emit) {
     r::emit expr {
             {

@@ -396,6 +396,59 @@ TEST_F(expand_subquery_relation_test, nesting) {
     EXPECT_EQ(emit.columns()[0].source(), r0o0);
 }
 
+TEST_F(expand_subquery_relation_test, shared) {
+    /* inner query: g0
+     *   values --*
+     */
+    relation::graph_type g0 {};
+    auto g0c0 = bindings.stream_variable("g0c0");
+    auto&& g0r0 = g0.insert(relation::values {
+            {
+                    g0c0,
+            },
+            {},
+    });
+    auto shared = std::make_shared<relation::graph_type const>(std::move(g0));
+
+    /* outer query: graph
+     *   subquery[shared]:r0 -\
+     *                         join:r2 -- emit:r3
+     *   subquery[shared]:r1 -/
+     */
+    relation::graph_type graph {};
+    auto r0o0 = bindings.stream_variable("r0o0");
+    auto&& r0 = graph.insert(extension::relation::subquery { shared, { { g0c0, r0o0 } } });
+    auto r1o0 = bindings.stream_variable("r1o0");
+    auto&& r1 = graph.insert(extension::relation::subquery { shared, { { g0c0, r1o0 } } });
+    auto&& r2 = graph.insert(relation::intermediate::join {
+            relation::join_kind::inner,
+    });
+    auto&& r3 = graph.insert(relation::emit {
+            { r0o0, "r0" },
+            { r1o0, "r1" },
+    });
+    r0.output() >> r2.left();
+    r1.output() >> r2.right();
+    r2.output() >> r3.input();
+
+    auto diagnostics = expand_subquery(graph);
+    ASSERT_TRUE(diagnostics.empty()) << print_support(diagnostics);
+
+    // the shared graph is not changed
+    ASSERT_EQ(shared->size(), 1);
+    ASSERT_TRUE(shared->contains(g0r0));
+    ASSERT_EQ(g0r0.columns().size(), 1);
+    EXPECT_EQ(g0r0.columns()[0], g0c0);
+
+    // each reference has individual variables
+    ASSERT_EQ(graph.size(), 6);
+    auto&& v0 = next<relation::values>(next<relation::project>(r2.left()).input());
+    auto&& v1 = next<relation::values>(next<relation::project>(r2.right()).input());
+    ASSERT_EQ(v0.columns().size(), 1);
+    ASSERT_EQ(v1.columns().size(), 1);
+    EXPECT_NE(v0.columns()[0], v1.columns()[0]);
+}
+
 TEST_F(expand_subquery_relation_test, self_join) {
     /* inner query: g0
      *   values:g0r0 -*

@@ -1,5 +1,6 @@
 #include <yugawara/analyzer/expression_analyzer.h>
 
+#include <algorithm>
 #include <functional>
 #include <utility>
 #include <vector>
@@ -1406,6 +1407,13 @@ public:
         return true;
     }
 
+    [[nodiscard]] bool is_resolved(extension::relation::subquery const& expr) const {
+        auto&& mappings = expr.mappings();
+        return !mappings.empty() && std::all_of(mappings.begin(), mappings.end(), [&](auto&& mapping) {
+            return ana_.variables().find(mapping.source()).is_resolved();
+        });
+    }
+
     bool operator()(relation::intermediate::extension const& expr) {
         switch (expr.extension_id()) {
             case extension::relation::subquery::extension_tag:
@@ -1420,8 +1428,9 @@ public:
 
     bool operator()(extension::relation::subquery const& expr) {
         // resolve subquery graph
-        auto r = resolve(expr.query_graph());
-        if (!r) {
+        // NOTE: the graph may be shared with other subqueries, so it is resolved only for the first one.
+        // This assumes that its output columns are resolved only if the whole graph has been visited.
+        if (!is_resolved(expr) && !resolve(expr.query_graph())) {
             return false;
         }
 
