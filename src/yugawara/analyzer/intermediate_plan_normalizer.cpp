@@ -33,11 +33,17 @@ void validate(std::string_view title, std::size_t value, std::size_t limit) {
 
 void validate_query_size(::takatori::relation::graph_type const& graph, query_size_limits const& limits) {
     auto&& max_operators = limits.max_intermediate_operator_count();
-    if (!max_operators) {
+    auto&& max_elements = limits.max_element_count();
+    if (!max_operators && !max_elements) {
         return;
     }
     auto count = details::count_elements(graph);
-    validate("operators", count.operators, *max_operators);
+    if (max_operators) {
+        validate("operators", count.operators, *max_operators);
+    }
+    if (max_elements) {
+        validate("operators, columns, and expressions", count.elements, *max_elements);
+    }
 }
 
 } // namespace

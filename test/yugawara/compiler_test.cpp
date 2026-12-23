@@ -918,7 +918,17 @@ TEST_F(compiler_test, operation_location_query_restricted_empty_table) {
 TEST_F(compiler_test, query_size_limits_default) {
     // must be enabled by default
     query_size_limits const limits = compiler_options {}.query_size_limits();
+    EXPECT_EQ(limits.max_element_count(), query_size_limits::default_max_element_count);
     EXPECT_EQ(limits.max_intermediate_operator_count(), query_size_limits::default_max_intermediate_operator_count);
+}
+
+TEST_F(compiler_test, max_element_count) {
+    // 4 operators, 6 columns, and 3 expressions
+    validate_limit(
+            [](auto& limits) -> auto& {
+                return limits.max_element_count();
+            },
+            13);
 }
 
 TEST_F(compiler_test, max_intermediate_operator_count) {

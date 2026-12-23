@@ -17,8 +17,26 @@ public:
     /// @brief the limit value type.
     using value_type = std::optional<std::size_t>;
 
+    /// @brief the default value of max_element_count().
+    static constexpr std::size_t default_max_element_count = 1'000'000;
+
     /// @brief the default value of max_intermediate_operator_count().
     static constexpr std::size_t default_max_intermediate_operator_count = 30'000;
+
+    /**
+     * @brief returns the maximum number of elements in the plan.
+     * @details The elements are operators, their columns, and scalar expressions.
+     *      If the query refers to shared query definitions, they are counted for each reference.
+     * @return the limit, or empty if it is not limited
+     */
+    [[nodiscard]] value_type& max_element_count() noexcept {
+        return max_element_count_;
+    }
+
+    /// @copydoc max_element_count()
+    [[nodiscard]] value_type const& max_element_count() const noexcept {
+        return max_element_count_;
+    }
 
     /**
      * @brief returns the maximum number of operators in the plan before the optimization.
@@ -35,6 +53,7 @@ public:
     }
 
 private:
+    value_type max_element_count_ { default_max_element_count };
     value_type max_intermediate_operator_count_ { default_max_intermediate_operator_count };
 };
 
