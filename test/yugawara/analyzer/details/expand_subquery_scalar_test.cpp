@@ -2607,7 +2607,6 @@ TEST_F(expand_subquery_scalar_test, correlation_nested_relation_subquery) {
             {
                     { c0, c1 },
             },
-            true, // is_clone
     });
 
     /* scalar subquery: g2
@@ -2621,7 +2620,6 @@ TEST_F(expand_subquery_scalar_test, correlation_nested_relation_subquery) {
             {
                     { c1, c2 },
             },
-            true, // is_clone
     });
     auto&& g2r1 = g2.insert(relation::filter {
             compare(varref(c2), varref(p0)),

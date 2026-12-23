@@ -228,7 +228,6 @@ TEST_F(scalar_expression_variable_rewriter_test, scalar_subquery_nesting) {
             {
                     { c0, c1 },
             },
-            true,
     });
 
     extension::scalar::subquery e0 {

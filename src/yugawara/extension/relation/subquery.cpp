@@ -13,19 +13,17 @@ namespace yugawara::extension::relation {
 using ::takatori::util::optional_ptr;
 using ::takatori::util::unsafe_downcast;
 
-subquery::subquery(graph_type query_graph, std::vector<mapping_type> mappings, bool is_clone) :
-    subquery {
-            std::make_shared<graph_type const>(std::move(query_graph)),
-            std::move(mappings),
-    }
-{
-    is_clone_ = is_clone;
-}
-
 subquery::subquery(std::shared_ptr<graph_type const> query_graph, std::vector<mapping_type> mappings) noexcept :
     output_ { *this, 0 },
     query_graph_ { std::move(query_graph) },
     mappings_ { std::move(mappings) }
+{}
+
+subquery::subquery(graph_type query_graph, std::vector<mapping_type> mappings) :
+    subquery {
+            std::make_shared<graph_type const>(std::move(query_graph)),
+            std::move(mappings),
+    }
 {}
 
 subquery::subquery(takatori::util::clone_tag_t, subquery const& other) :
@@ -33,18 +31,14 @@ subquery::subquery(takatori::util::clone_tag_t, subquery const& other) :
             other.query_graph_,
             other.mappings_,
     }
-{
-    is_clone_ = true;
-}
+{}
 
 subquery::subquery(takatori::util::clone_tag_t, subquery&& other) noexcept :
     subquery {
             other.query_graph_, // NOTE: keeps the source valid
             std::move(other.mappings_),
     }
-{
-    is_clone_ = other.is_clone_;
-}
+{}
 
 ::takatori::util::sequence_view<::takatori::relation::expression::input_port_type> subquery::input_ports() noexcept {
     return {};
@@ -102,14 +96,6 @@ optional_ptr<takatori::relation::expression::output_port_type const> subquery::f
     return find_output_port_internal<output_port_type const>(*query_graph_);
 }
 
-bool& subquery::is_clone() noexcept {
-    return is_clone_;
-}
-
-bool subquery::is_clone() const noexcept {
-    return is_clone_;
-}
-
 bool operator==(subquery const& a, subquery const& b) noexcept {
     return std::addressof(a) == std::addressof(b);
 }
@@ -121,8 +107,7 @@ bool operator!=(subquery const& a, subquery const& b) noexcept {
 std::ostream& operator<<(std::ostream& out, subquery const& value) {
     return out << to_string_view(static_cast<extension_id>(value.extension_id())) << "("
                << "#steps=" << value.query_graph().size() << ", "
-               << "mappings=" << ::takatori::util::print_support { value.mappings() } << ","
-               << "is_clone=" << ::takatori::util::print_support { value.is_clone() } << ")";
+               << "mappings=" << ::takatori::util::print_support { value.mappings() } << ")";
 }
 
 bool subquery::equals(extension const& other) const noexcept {

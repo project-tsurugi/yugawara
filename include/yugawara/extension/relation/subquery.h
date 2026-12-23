@@ -25,16 +25,6 @@ public:
     using mapping_type = ::takatori::relation::details::mapping_element;
 
     /**
-     * @brief creates a new object.
-     * @param query_graph the query graph which represents this subquery operation
-     * @param mappings the variable mappings
-     *      each source represents the subquery output column,
-     *      and destination represents the outer query column
-     * @param is_clone whether this subquery is a clone of another subquery
-     */
-    explicit subquery(graph_type query_graph, std::vector<mapping_type> mappings, bool is_clone = false);
-
-    /**
      * @brief creates a new object which shares the query graph with other subqueries.
      * @param query_graph the query graph which represents this subquery operation, must not be null
      * @param mappings the variable mappings
@@ -42,6 +32,15 @@ public:
      *      and destination represents the outer query column
      */
     explicit subquery(std::shared_ptr<graph_type const> query_graph, std::vector<mapping_type> mappings) noexcept;
+
+    /**
+     * @brief creates a new object.
+     * @param query_graph the query graph which represents this subquery operation
+     * @param mappings the variable mappings
+     *      each source represents the subquery output column,
+     *      and destination represents the outer query column
+     */
+    explicit subquery(graph_type query_graph, std::vector<mapping_type> mappings);
 
     /**
      * @brief creates a new object.
@@ -106,21 +105,6 @@ public:
     [[nodiscard]] ::takatori::util::optional_ptr<output_port_type const> find_output_port() const noexcept;
 
     /**
-     * @brief returns whether this subquery is a clone of another subquery.
-     * @details This is used to distinguish original subqueries and cloned subqueries for optimization purposes.
-     *      This does not affect the semantics of the query, and it is not considered in equality comparison.
-     *      If it is true, another subquery may have the same variable declarations.
-     *      The compiler no longer refers to this value.
-     *      Even if it is false, the query graph may be shared with other subqueries.
-     * @return true if this is a clone
-     * @return false otherwise
-     */
-    [[nodiscard]] bool& is_clone() noexcept;
-
-    /// @copydoc is_clone()
-    [[nodiscard]] bool is_clone() const noexcept;
-
-    /**
      * @brief returns whether the two elements are equivalent.
      * @details This operation does not consider which the input/output ports are connected to.
      * @param a the first element
@@ -156,7 +140,6 @@ private:
     output_port_type output_;
     std::shared_ptr<graph_type const> query_graph_;
     std::vector<mapping_type> mappings_;
-    bool is_clone_ { false };
 };
 
 } // namespace yugawara::extension::relation
