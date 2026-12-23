@@ -163,6 +163,7 @@ add_library(yugawara
     yugawara/analyzer/details/remove_orphaned_elements.cpp
     yugawara/analyzer/details/decompose_prefix_match.cpp
     yugawara/analyzer/details/decompose_filter.cpp
+    yugawara/analyzer/details/count_elements.cpp
     yugawara/analyzer/details/compare_value.cpp
     yugawara/analyzer/details/range_hint.cpp
     yugawara/analyzer/details/decompose_disjunction_range.cpp
