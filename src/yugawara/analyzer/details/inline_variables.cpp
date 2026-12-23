@@ -1,16 +1,21 @@
 #include "inline_variables.h"
 
+#include <stdexcept>
+
 #include <takatori/scalar/dispatch.h>
 
 #include <takatori/util/clonable.h>
+#include <takatori/util/exception.h>
 
 namespace yugawara::analyzer::details {
+
+using ::takatori::util::throw_exception;
 
 namespace {
 
 class engine {
 public:
-    explicit engine(inline_variables::map_type const& replacements) noexcept :
+    explicit engine(inline_variables::map_type& replacements) noexcept :
         replacements_ { replacements }
     {}
 
@@ -42,7 +47,16 @@ public:
         if (found == replacements_.end()) {
             return {};
         }
-        return ::takatori::util::clone_unique(found->second);
+        auto&& entry = found.value();
+        if (entry.reference_count == 0) {
+            throw_exception(std::logic_error { "inconsistent number of variable references" });
+        }
+        --entry.reference_count;
+        if (entry.reference_count == 0) {
+            // NOTE: this is the last reference
+            return std::move(entry.replacement);
+        }
+        return ::takatori::util::clone_unique(entry.replacement);
     }
 
     [[nodiscard]] std::unique_ptr<::takatori::scalar::expression> operator()(::takatori::scalar::unary& expression) {
@@ -132,7 +146,7 @@ public:
     }
 
 private:
-    inline_variables::map_type const& replacements_;
+    inline_variables::map_type& replacements_;
 
     void apply_list(::takatori::tree::tree_element_vector<::takatori::scalar::expression>& list) {
         for (auto iter = list.begin(); iter != list.end(); ++iter) {
@@ -156,15 +170,16 @@ void inline_variables::reserve(std::size_t size) {
 
 void inline_variables::declare(
         ::takatori::descriptor::variable variable,
-        std::unique_ptr<::takatori::scalar::expression> replacement) {
+        std::unique_ptr<::takatori::scalar::expression> replacement,
+        std::size_t reference_count) {
     auto key = variable.reference();
     if (!replacements_.contains(key)) {
         variables_.emplace_back(std::move(variable));
     }
-    replacements_.emplace(key, std::move(replacement));
+    replacements_.emplace(key, entry_type { std::move(replacement), reference_count });
 }
 
-void inline_variables::apply(::takatori::util::ownership_reference<::takatori::scalar::expression> target) const {
+void inline_variables::apply(::takatori::util::ownership_reference<::takatori::scalar::expression> target) {
     engine e { replacements_ };
     e.process(std::move(target));
 }

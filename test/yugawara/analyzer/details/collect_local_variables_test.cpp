@@ -151,6 +151,32 @@ TEST_F(collect_local_variables_test, let_nesting_in_body) {
     EXPECT_EQ(*r, val());
 }
 
+TEST_F(collect_local_variables_test, let_multiple_references) {
+    // let v1 = -10, v2 = v1 + v1 in v2 + (let v3 = v2 in v3 + v1)
+    auto v1 = bindings.stream_variable();
+    auto v2 = bindings.stream_variable();
+    auto v3 = bindings.stream_variable();
+    auto add = [](scalar::expression&& a, scalar::expression&& b) {
+        return scalar::binary { scalar::binary_operator::add, std::move(a), std::move(b) };
+    };
+    auto r = apply(scalar::let {
+            {
+                    scalar::let::declarator { v1, replacement(10) },
+                    scalar::let::declarator { v2, add(var(v1), var(v1)) },
+            },
+            add(var(v2), scalar::let {
+                    scalar::let::declarator { v3, var(v2) },
+                    add(var(v3), var(v1)),
+            }),
+    });
+    auto v2v = [&] {
+        return add(replacement(10), replacement(10));
+    };
+    EXPECT_EQ(*r, add(
+            v2v(),
+            add(v2v(), replacement(10))));
+}
+
 TEST_F(collect_local_variables_test, immediate) {
     auto r = apply(scalar::immediate {
             v::int4 { 100 },

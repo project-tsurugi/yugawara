@@ -1,11 +1,15 @@
 #include "collect_local_variables.h"
 
+#include <utility>
+
 #include <takatori/scalar/dispatch.h>
+#include <takatori/scalar/walk.h>
 
 #include <takatori/relation/intermediate/dispatch.h>
 #include <takatori/relation/step/dispatch.h>
 
 #include <takatori/util/clonable.h>
+#include <takatori/util/downcast.h>
 
 #include "classify_expression.h"
 #include "inline_variables.h"
@@ -302,7 +306,8 @@ public:
                 inliner.apply(decl.ownership_value());
             }
             if (is_inline_target(decl.value())) {
-                inliner.declare(std::move(decl.variable()), decl.release_value());
+                auto reference_count = count_references(expression, iter);
+                inliner.declare(std::move(decl.variable()), decl.release_value(), reference_count);
                 iter = variables.erase(iter);
                 continue;
             }
@@ -324,6 +329,28 @@ public:
 
 private:
     bool always_inline_ {};
+
+    /**
+     * @brief counts the references of the variable, in the succeeding declarations and the body.
+     */
+    template<class Iterator>
+    [[nodiscard]] static std::size_t count_references(::takatori::scalar::let const& expression, Iterator position) {
+        std::size_t result = 0;
+        auto&& variable = position->variable();
+        auto counter = [&](::takatori::scalar::expression const& e) {
+            if (e.kind() == ::takatori::scalar::variable_reference::tag
+                    && ::takatori::util::unsafe_downcast<::takatori::scalar::variable_reference>(e).variable() == variable) {
+                ++result;
+            }
+        };
+        auto rest = expression.variables().end() - position;
+        for (; rest > 1; --rest) {
+            ++position;
+            ::takatori::scalar::walk(counter, std::as_const(position->value()));
+        }
+        ::takatori::scalar::walk(counter, expression.body());
+        return result;
+    }
 
     [[nodiscard]] bool is_inline_target(::takatori::scalar::expression const& expr) const {
         if (always_inline_) {

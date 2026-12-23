@@ -88,6 +88,15 @@ TEST_F(inline_variables_test, variable_reference_hit) {
     EXPECT_EQ(*r, dummy(10));
 }
 
+TEST_F(inline_variables_test, variable_reference_count) {
+    auto v = bindings.stream_variable();
+    inliner.declare(v, ::takatori::util::clone_unique(dummy(10)), 2);
+    EXPECT_EQ(*apply(var(v)), dummy(10));
+    EXPECT_EQ(*apply(var(v)), dummy(10));
+    // more references than the declared count
+    EXPECT_THROW(apply(var(v)), std::logic_error);
+}
+
 TEST_F(inline_variables_test, unary_miss) {
     auto v = bindings.stream_variable();
     auto r = apply(scalar::unary {
