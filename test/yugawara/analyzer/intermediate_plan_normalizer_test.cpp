@@ -21,6 +21,8 @@
 #include <yugawara/extension/relation/subquery.h>
 #include <yugawara/extension/relation/fence.h>
 
+#include <yugawara/analyzer/details/query_size_limit_error.h>
+
 #include <yugawara/testing/utils.h>
 #include <yugawara/testing/mock_symbol_location_query.h>
 
@@ -287,6 +289,54 @@ TEST_F(intermediate_plan_normalizer_test, location_empty_allowed) {
     ASSERT_EQ(graph.size(), 2);
     EXPECT_EQ(count_fences(graph), 0);
     EXPECT_GT(scan.output(), emit.input());
+}
+
+TEST_F(intermediate_plan_normalizer_test, query_size_limits_shared) {
+    /* inner query: g[0]
+     *   values -*
+     * inner query: g[i]
+     *   subquery{g[i-1]} -\
+     *                      join -*
+     *   subquery{g[i-1]} -/
+     */
+    auto build = [&](std::size_t depth) {
+        relation::graph_type graph {};
+        auto column = bindings.stream_variable();
+        graph.insert(relation::values { { column }, {} });
+        for (std::size_t i = 0; i < depth; ++i) {
+            auto shared = std::make_shared<relation::graph_type const>(std::move(graph));
+            graph = {};
+            auto left = bindings.stream_variable();
+            auto right = bindings.stream_variable();
+            auto&& r0 = graph.insert(extension::relation::subquery { shared, { { column, left } } });
+            auto&& r1 = graph.insert(extension::relation::subquery { shared, { { column, right } } });
+            auto&& r2 = graph.insert(relation::intermediate::join { relation::join_kind::inner });
+            r0.output() >> r2.left();
+            r1.output() >> r2.right();
+            column = left;
+        }
+        return graph;
+    };
+    // the number of operators, including subqueries: f(0) = 1, f(n) = 3 + 2 * f(n - 1)
+    {
+        auto graph = build(2);
+        intermediate_plan_normalizer normalizer {};
+        normalizer.query_size_limits().max_intermediate_operator_count() = 13;
+        auto diagnostics = normalizer(graph);
+        EXPECT_TRUE(diagnostics.empty()) << print_support(diagnostics);
+    }
+    {
+        auto graph = build(2);
+        intermediate_plan_normalizer normalizer {};
+        normalizer.query_size_limits().max_intermediate_operator_count() = 12;
+        EXPECT_THROW((void) normalizer(graph), details::query_size_limit_error);
+    }
+    {
+        // must stop before expanding the query graphs
+        auto graph = build(100);
+        intermediate_plan_normalizer normalizer {};
+        EXPECT_THROW((void) normalizer(graph), details::query_size_limit_error);
+    }
 }
 
 } // namespace yugawara::analyzer

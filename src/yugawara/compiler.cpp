@@ -15,6 +15,7 @@
 
 #include <yugawara/remote/details/compute_operation_locations.h>
 
+#include "analyzer/details/query_size_limit_error.h"
 #include "details/collect_restricted_features.h"
 
 namespace yugawara {
@@ -124,14 +125,16 @@ public:
         expression_mapping_->clear();
         variable_mapping_->clear();
 
-        if (auto diagnostics = do_normalize(plan); !diagnostics.empty()) {
-            return result_type { std::move(diagnostics) };
+        try {
+            if (auto diagnostics = do_normalize(plan); !diagnostics.empty()) {
+                return result_type { std::move(diagnostics) };
+            }
+            do_optimize(plan);
+            return compile(std::make_unique<statement::execute>(do_plan(std::move(plan))));
+        } catch (analyzer::details::query_size_limit_error const& e) {
+            // NOTE: the plan is incomplete here, but it is still able to be disposed
+            return result_type {{ diagnostic_type { code_type::exceed_query_size_limit, e.what(), e.region() } }};
         }
-        do_optimize(plan);
-        auto steps = do_plan(std::move(plan));
-
-        auto stmt = std::make_unique<statement::execute>(std::move(steps));
-        return compile(std::move(stmt));
     }
 
     result_type compile(std::unique_ptr<statement::statement> stmt) {
@@ -197,6 +200,7 @@ private:
     [[nodiscard]] std::vector<diagnostic_type> do_normalize(relation::graph_type& graph) {
         analyzer::intermediate_plan_normalizer sub {};
         sub.location_options() = options_.location_options();
+        sub.query_size_limits() = options_.query_size_limits();
         if (auto diagnostics = sub(graph); !diagnostics.empty()) {
             return build_error(diagnostics);
         }

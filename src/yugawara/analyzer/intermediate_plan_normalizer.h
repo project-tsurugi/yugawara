@@ -5,6 +5,7 @@
 #include <takatori/relation/graph.h>
 
 #include <yugawara/diagnostic.h>
+#include <yugawara/query_size_limits.h>
 #include <yugawara/remote/location_options.h>
 
 #include "intermediate_plan_normalizer_code.h"
@@ -37,8 +38,18 @@ public:
     [[nodiscard]] remote::location_options const& location_options() const noexcept;
 
     /**
+     * @brief returns the limits of the query size.
+     * @return the limits
+     */
+    [[nodiscard]] ::yugawara::query_size_limits& query_size_limits() noexcept;
+
+    /// @copydoc query_size_limits()
+    [[nodiscard]] ::yugawara::query_size_limits const& query_size_limits() const noexcept;
+
+    /**
      * @brief normalizes the given intermediate execution plan.
      * @param graph the target intermediate execution plan
+     * @throws details::query_size_limit_error if the plan exceeds the limits
      * @return empty if the plan was successfully normalized
      * @return diagnostics with intermediate_plan_normalizer_code::empty_operation_location
      *      if there are operators which cannot be executed in any locations,
@@ -49,6 +60,7 @@ public:
 
 private:
     remote::location_options location_options_ {};
+    ::yugawara::query_size_limits query_size_limits_ {};
 };
 
 } // namespace yugawara::analyzer

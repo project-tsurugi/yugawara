@@ -30,6 +30,9 @@ enum class compiler_code {
     empty_operation_location,
     /// @brief the value is not valid for this operation (e.g. the value can never be a value of the partition key).
     invalid_value,
+    /// @brief the query is too large.
+    /// @see compiler_options::query_size_limits()
+    exceed_query_size_limit,
 };
 
 /**
@@ -51,6 +54,7 @@ inline constexpr std::string_view to_string_view(compiler_code value) noexcept {
         case kind::inconsistent_function_type: return "inconsistent_function_type"sv;
         case kind::empty_operation_location: return "empty_operation_location"sv;
         case kind::invalid_value: return "invalid_value"sv;
+        case kind::exceed_query_size_limit: return "exceed_query_size_limit"sv;
     }
     std::abort();
 }

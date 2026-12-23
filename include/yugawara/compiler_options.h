@@ -12,6 +12,7 @@
 #include <yugawara/remote/symbol_location_query.h>
 #include <yugawara/remote/location_options.h>
 
+#include "query_size_limits.h"
 #include "runtime_feature.h"
 #include "restricted_feature.h"
 
@@ -153,6 +154,15 @@ public:
     [[nodiscard]] bool enable_external_variable_inlining() const noexcept;
 
     /**
+     * @brief returns the limits of the query size.
+     * @return the limits
+     */
+    [[nodiscard]] ::yugawara::query_size_limits& query_size_limits() noexcept;
+
+    /// @copydoc query_size_limits()
+    [[nodiscard]] ::yugawara::query_size_limits const& query_size_limits() const noexcept;
+
+    /**
      * @brief returns the maximum row count of the partial `limit` operators.
      * @details The optimizer places a copy of `limit` operator (partial limit) into the left input of left outer joins,
      *      only if its row count is an immediate value, and it is less than or equal to this value.
@@ -197,6 +207,7 @@ private:
     bool enable_disjunction_range_hinting_ { default_enable_disjunction_range_hinting };
     bool enable_external_variable_inlining_ { default_enable_external_variable_inlining };
     std::size_t max_partial_limit_count_ { default_max_partial_limit_count };
+    ::yugawara::query_size_limits query_size_limits_ {};
     remote::location_options location_options_ {};
 };
 

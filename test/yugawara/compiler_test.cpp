@@ -198,6 +198,56 @@ protected:
                 r.statement(),
                 ::takatori::serializer::json_printer { std::cout });
     }
+
+    /// @brief SELECT T0.C0, T0.C1, T1.C0 FROM T0 JOIN T0 T1 ON T0.C0 = T1.C0
+    relation::graph_type build_join() {
+        relation::graph_type r;
+        auto l0 = bindings.stream_variable("l0");
+        auto l1 = bindings.stream_variable("l1");
+        auto r0 = bindings.stream_variable("r0");
+        auto&& in0 = r.insert(relation::scan {
+                bindings(*i0),
+                { { bindings(t0c0), l0 }, { bindings(t0c1), l1 } },
+        });
+        auto&& in1 = r.insert(relation::scan {
+                bindings(*i0),
+                { { bindings(t0c0), r0 } },
+        });
+        auto&& join = r.insert(relation::intermediate::join {
+                relation::join_kind::inner,
+                scalar::compare { scalar::comparison_operator::equal, varref(l0), varref(r0) },
+        });
+        auto&& out = r.insert(relation::emit { l0, l1, r0 });
+        in0.output() >> join.left();
+        in1.output() >> join.right();
+        join.output() >> out.input();
+        return r;
+    }
+
+    /**
+     * @brief validates that the limit is inclusive.
+     * @param accessor the accessor of the limit
+     * @param size the actual size of the query
+     */
+    template<class Accessor>
+    void validate_limit(Accessor&& accessor, std::size_t size) {
+        ASSERT_GT(size, 0);
+        {
+            auto opts = options();
+            accessor(opts.query_size_limits()) = size;
+            auto result = compiler()(opts, build_join());
+            EXPECT_TRUE(result) << diagnostics(result);
+        }
+        // NOTE: 0 does not mean unlimited
+        for (std::size_t limit : { size - 1, std::size_t { 0 } }) {
+            auto opts = options();
+            accessor(opts.query_size_limits()) = limit;
+            auto result = compiler()(opts, build_join());
+            ASSERT_FALSE(result);
+            ASSERT_EQ(result.diagnostics().size(), 1);
+            EXPECT_EQ(result.diagnostics()[0].code(), compiler_code::exceed_query_size_limit);
+        }
+    }
 };
 
 TEST_F(compiler_test, operation_location_query_absent) {
@@ -863,6 +913,20 @@ TEST_F(compiler_test, operation_location_query_restricted_empty_table) {
     EXPECT_TRUE(find_diagnostic(compiler_code::unsupported_feature, result)
             || find_diagnostic(compiler_code::empty_operation_location, result)) << diagnostics(result);
     EXPECT_FALSE(result.operation_location_query());
+}
+
+TEST_F(compiler_test, query_size_limits_default) {
+    // must be enabled by default
+    query_size_limits const limits = compiler_options {}.query_size_limits();
+    EXPECT_EQ(limits.max_intermediate_operator_count(), query_size_limits::default_max_intermediate_operator_count);
+}
+
+TEST_F(compiler_test, max_intermediate_operator_count) {
+    validate_limit(
+            [](auto& limits) -> auto& {
+                return limits.max_intermediate_operator_count();
+            },
+            4);
 }
 
 TEST_F(compiler_test, graph_emit) {
