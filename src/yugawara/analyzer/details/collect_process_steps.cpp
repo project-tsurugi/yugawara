@@ -42,8 +42,8 @@ public:
         return relation::release(source_, work_);
     }
 
-    explicit operator bool() const noexcept {
-        return !source_.empty();
+    [[nodiscard]] bool empty() const noexcept {
+        return source_.empty();
     }
 
 private:
@@ -95,20 +95,20 @@ private:
 void collect_process_steps(
         ::takatori::relation::graph_type&& source,
         ::takatori::plan::graph_type& destination) {
+    // NOTE: collects all entries first, to avoid searching the remaining operators for each process
+    std::vector<relation::expression const*> entries {};
+    for (auto&& e : source) {
+        if (engine::is_entry(e)) {
+            entries.emplace_back(std::addressof(e));
+        }
+    }
     engine collector { source };
-    while (collector) {
-        bool found = false;
-        for (auto&& e : source) {
-            if (engine::is_entry(e)) {
-                found = true;
-                [[maybe_unused]] auto&& p = destination.emplace<plan::process>(collector(e));
-                BOOST_ASSERT(p.operators().contains(e)); // NOLINT
-                break;
-            }
-        }
-        if (!found) {
-            throw_exception(std::domain_error("missing head operator"));
-        }
+    for (auto const* e : entries) {
+        [[maybe_unused]] auto&& p = destination.emplace<plan::process>(collector(*e));
+        BOOST_ASSERT(p.operators().contains(*e)); // NOLINT
+    }
+    if (!collector.empty()) {
+        throw_exception(std::domain_error("missing head operator"));
     }
 }
 
