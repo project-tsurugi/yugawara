@@ -10,6 +10,7 @@
 
 #include <takatori/scalar/function_call.h>
 #include <takatori/scalar/binary.h>
+#include <takatori/scalar/let.h>
 
 #include <takatori/relation/scan.h>
 #include <takatori/relation/emit.h>
@@ -923,6 +924,7 @@ TEST_F(compiler_test, query_size_limits_default) {
     EXPECT_EQ(limits.max_step_count(), query_size_limits::default_max_step_count);
     EXPECT_EQ(limits.max_process_operator_count(), query_size_limits::default_max_process_operator_count);
     EXPECT_EQ(limits.max_total_exchange_column_count(), query_size_limits::default_max_total_exchange_column_count);
+    EXPECT_EQ(limits.max_expression_growth(), query_size_limits::default_max_expression_growth);
 }
 
 TEST_F(compiler_test, max_element_count) {
@@ -979,6 +981,51 @@ TEST_F(compiler_test, max_total_exchange_column_count) {
                 return limits.max_total_exchange_column_count();
             },
             3);
+}
+
+TEST_F(compiler_test, max_expression_growth) {
+    runtime_features.insert(runtime_feature::always_inline_scalar_local_variables);
+    auto opts = options();
+    auto build = [&](std::size_t depth) {
+        relation::graph_type r;
+        auto c0 = bindings.stream_variable("c0");
+        auto x0 = bindings.stream_variable("x0");
+        auto&& in = r.insert(relation::scan { bindings(*i0), { { bindings(t0c0), c0 } } });
+        std::unique_ptr<scalar::expression> value = ::takatori::util::clone_unique(varref(c0));
+        for (std::size_t i = 0; i < depth; ++i) {
+            auto v = bindings.stream_variable();
+            value = ::takatori::util::clone_unique(scalar::let {
+                    scalar::let::declarator { v, std::move(value) },
+                    scalar::binary { scalar::binary_operator::add, varref(v), varref(v) },
+            });
+        }
+        std::vector<relation::project::column> columns {};
+        columns.emplace_back(x0, std::move(value));
+        auto&& project = r.insert(relation::project { std::move(columns) });
+        auto&& out = r.insert(relation::emit { x0 });
+        in.output() >> project.input();
+        project.output() >> out.input();
+        return r;
+    };
+    {
+        // 0 + 2 + 6
+        opts.query_size_limits().max_expression_growth() = 8;
+        auto result = compiler()(opts, build(3));
+        ASSERT_TRUE(result) << diagnostics(result);
+    }
+    {
+        opts.query_size_limits().max_expression_growth() = 7;
+        auto result = compiler()(opts, build(3));
+        ASSERT_FALSE(result);
+        EXPECT_TRUE(find_diagnostic(compiler_code::exceed_query_size_limit, result)) << diagnostics(result);
+    }
+    {
+        // must stop before creating the copies
+        opts.query_size_limits().max_expression_growth() = 1'000;
+        auto result = compiler()(opts, build(100));
+        ASSERT_FALSE(result);
+        EXPECT_TRUE(find_diagnostic(compiler_code::exceed_query_size_limit, result)) << diagnostics(result);
+    }
 }
 
 TEST_F(compiler_test, graph_emit) {

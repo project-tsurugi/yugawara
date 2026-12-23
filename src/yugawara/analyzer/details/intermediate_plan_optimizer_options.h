@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <cstddef>
 
 #include <takatori/util/maybe_shared_ptr.h>
@@ -88,6 +90,17 @@ public:
     [[nodiscard]] std::size_t max_partial_limit_count() const noexcept;
 
     /**
+     * @brief returns the maximum number of scalar expressions which each operation can add.
+     * @details It is not limited by default, and the compiler always sets the value in query_size_limits.
+     * @return the limit, or empty if it is not limited
+     * @see query_size_limits::max_expression_growth()
+     */
+    [[nodiscard]] std::optional<std::size_t>& max_expression_growth() noexcept;
+
+    /// @copydoc max_expression_growth()
+    [[nodiscard]] std::optional<std::size_t> const& max_expression_growth() const noexcept;
+
+    /**
      * @brief returns the options about the execution locations.
      * @details If the symbol location query is present in it, the optimizer moves each term of `filter` conditions
      *      across fences (extension::relation::fence), only if a `filter` operator with the term can be executed
@@ -108,6 +121,7 @@ private:
     bool enable_disjunction_range_hinting_ {};
     bool enable_external_variable_inlining_ {};
     std::size_t max_partial_limit_count_ {};
+    std::optional<std::size_t> max_expression_growth_ {};
     remote::location_options location_options_ {};
 };
 

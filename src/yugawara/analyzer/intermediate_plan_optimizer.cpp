@@ -74,7 +74,8 @@ void intermediate_plan_optimizer::operator()(::takatori::relation::graph_type& g
     details::remove_unused_stream_variables(graph);
     details::collect_local_variables(
             graph,
-            options_.runtime_features().contains(runtime_feature::always_inline_scalar_local_variables));
+            options_.runtime_features().contains(runtime_feature::always_inline_scalar_local_variables),
+            options_.max_expression_growth());
     details::decompose_prefix_match(graph);
     if (options_.enable_disjunction_range_hinting()) {
         details::decompose_filter(graph);

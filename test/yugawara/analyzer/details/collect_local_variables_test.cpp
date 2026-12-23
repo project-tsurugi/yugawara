@@ -1,5 +1,7 @@
 #include <yugawara/analyzer/details/collect_local_variables.h>
 
+#include <yugawara/analyzer/details/query_size_limit_error.h>
+
 #include <gtest/gtest.h>
 
 #include <takatori/type/primitive.h>
@@ -175,6 +177,38 @@ TEST_F(collect_local_variables_test, let_multiple_references) {
     EXPECT_EQ(*r, add(
             v2v(),
             add(v2v(), replacement(10))));
+}
+
+TEST_F(collect_local_variables_test, let_growth) {
+    // let v1 = -10, v2 = v1 + v1 in (v2 + v2) + v2
+    // v1 (1 node) does not grow, and v2 (3 nodes) grows 2 nodes for each of 2 copies
+    auto add = [](scalar::expression&& a, scalar::expression&& b) {
+        return scalar::binary { scalar::binary_operator::add, std::move(a), std::move(b) };
+    };
+    auto build = [&]() -> std::unique_ptr<scalar::expression> {
+        auto v1 = bindings.stream_variable();
+        auto v2 = bindings.stream_variable();
+        return ::takatori::util::clone_unique(scalar::let {
+                {
+                        scalar::let::declarator { v1, replacement(10) },
+                        scalar::let::declarator { v2, add(var(v1), var(v1)) },
+                },
+                add(add(var(v2), var(v2)), var(v2)),
+        });
+    };
+    auto v2v = [&] {
+        return add(replacement(10), replacement(10));
+    };
+    auto expected = add(add(v2v(), v2v()), v2v());
+    for (std::optional<std::size_t> limit : { std::optional<std::size_t> {}, std::optional<std::size_t> { 4 } }) {
+        auto r = build();
+        collect_local_variables(r, true, limit);
+        EXPECT_EQ(*r, expected);
+    }
+    {
+        auto r = build();
+        EXPECT_THROW(collect_local_variables(r, true, 3), query_size_limit_error);
+    }
 }
 
 TEST_F(collect_local_variables_test, immediate) {

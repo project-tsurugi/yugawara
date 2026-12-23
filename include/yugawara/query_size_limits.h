@@ -32,6 +32,9 @@ public:
     /// @brief the default value of max_total_exchange_column_count().
     static constexpr std::size_t default_max_total_exchange_column_count = 1'000'000;
 
+    /// @brief the default value of max_expression_growth().
+    static constexpr std::size_t default_max_expression_growth = 1'000'000;
+
     /**
      * @brief returns the maximum number of elements in the plan.
      * @details The elements are operators, their columns, and scalar expressions.
@@ -103,12 +106,29 @@ public:
         return max_total_exchange_column_count_;
     }
 
+    /**
+     * @brief returns the maximum number of scalar expressions which each operation of the compiler can add.
+     * @details Some operations copy scalar expressions, and the copies may grow much larger than the statement.
+     *      This limits the total number of the expressions added by the copies in a statement,
+     *      for each kind of operation individually.
+     * @return the limit, or empty if it is not limited
+     */
+    [[nodiscard]] value_type& max_expression_growth() noexcept {
+        return max_expression_growth_;
+    }
+
+    /// @copydoc max_expression_growth()
+    [[nodiscard]] value_type const& max_expression_growth() const noexcept {
+        return max_expression_growth_;
+    }
+
 private:
     value_type max_element_count_ { default_max_element_count };
     value_type max_intermediate_operator_count_ { default_max_intermediate_operator_count };
     value_type max_step_count_ { default_max_step_count };
     value_type max_process_operator_count_ { default_max_process_operator_count };
     value_type max_total_exchange_column_count_ { default_max_total_exchange_column_count };
+    value_type max_expression_growth_ { default_max_expression_growth };
 };
 
 } // namespace yugawara

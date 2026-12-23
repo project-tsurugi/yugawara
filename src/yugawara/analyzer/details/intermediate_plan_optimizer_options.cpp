@@ -59,6 +59,14 @@ std::size_t intermediate_plan_optimizer_options::max_partial_limit_count() const
     return max_partial_limit_count_;
 }
 
+std::optional<std::size_t>& intermediate_plan_optimizer_options::max_expression_growth() noexcept {
+    return max_expression_growth_;
+}
+
+std::optional<std::size_t> const& intermediate_plan_optimizer_options::max_expression_growth() const noexcept {
+    return max_expression_growth_;
+}
+
 remote::location_options& intermediate_plan_optimizer_options::location_options() noexcept {
     return location_options_;
 }

@@ -1,5 +1,6 @@
 #include "collect_local_variables.h"
 
+#include <optional>
 #include <utility>
 
 #include <takatori/scalar/dispatch.h>
@@ -10,9 +11,13 @@
 
 #include <takatori/util/clonable.h>
 #include <takatori/util/downcast.h>
+#include <takatori/util/exception.h>
+#include <takatori/util/string_builder.h>
 
 #include "classify_expression.h"
+#include "count_elements.h"
 #include "inline_variables.h"
+#include "query_size_limit_error.h"
 
 namespace yugawara::analyzer::details {
 
@@ -20,8 +25,9 @@ namespace {
 
 class engine {
 public:
-    explicit engine(bool always_inline) noexcept :
-        always_inline_ { always_inline }
+    explicit engine(bool always_inline, std::optional<std::size_t> max_growth) noexcept :
+        always_inline_ { always_inline },
+        max_growth_ { max_growth }
     {}
 
     void process(::takatori::util::ownership_reference<::takatori::scalar::expression> target) {
@@ -306,7 +312,9 @@ public:
                 inliner.apply(decl.ownership_value());
             }
             if (is_inline_target(decl.value())) {
+                // NOTE: the preceding variables are already expanded in this value, so that its size is fixed here
                 auto reference_count = count_references(expression, iter);
+                acquire_copies(decl.value(), reference_count, expression.region());
                 inliner.declare(std::move(decl.variable()), decl.release_value(), reference_count);
                 iter = variables.erase(iter);
                 continue;
@@ -329,6 +337,8 @@ public:
 
 private:
     bool always_inline_ {};
+    std::optional<std::size_t> max_growth_ {};
+    std::size_t growth_ {};
 
     /**
      * @brief counts the references of the variable, in the succeeding declarations and the body.
@@ -350,6 +360,34 @@ private:
         }
         ::takatori::scalar::walk(counter, expression.body());
         return result;
+    }
+
+    /**
+     * @brief tests whether the value can be copied, before creating the copies.
+     * @details The copies replace the references, so that each of them adds `size - 1` expressions.
+     *      The last reference takes the value itself.
+     * @throws query_size_limit_error if the expressions grow too much
+     */
+    void acquire_copies(
+            ::takatori::scalar::expression const& value,
+            std::size_t reference_count,
+            ::takatori::document::region const& region) {
+        if (!max_growth_ || reference_count <= 1) {
+            return;
+        }
+        auto size = count_elements(value).elements - 1;
+        if (size > (*max_growth_ - growth_) / (reference_count - 1)) {
+            using ::takatori::util::string_builder;
+            ::takatori::util::throw_exception(query_size_limit_error {
+                    string_builder {}
+                            << "the scalar expression is too large: "
+                            << "the total number of expressions added by expanding nested expressions "
+                            << "(NULLIF, CASE, BETWEEN, IN, etc.) must be less than or equal to " << *max_growth_
+                            << string_builder::to_string,
+                    region,
+            });
+        }
+        growth_ += size * (reference_count - 1);
     }
 
     [[nodiscard]] bool is_inline_target(::takatori::scalar::expression const& expr) const {
@@ -383,15 +421,19 @@ private:
 
 } // namespace
 
-void collect_local_variables(::takatori::relation::graph_type& graph, bool always_inline) {
-    engine e { always_inline };
+void collect_local_variables(
+        ::takatori::relation::graph_type& graph,
+        bool always_inline,
+        std::optional<std::size_t> max_growth) {
+    engine e { always_inline, max_growth };
     e.process(graph);
 }
 
 void collect_local_variables(
         ::takatori::util::ownership_reference<::takatori::scalar::expression> expression,
-        bool always_inline) {
-    engine e { always_inline };
+        bool always_inline,
+        std::optional<std::size_t> max_growth) {
+    engine e { always_inline, max_growth };
     e.process(std::move(expression));
 }
 
