@@ -26,7 +26,7 @@
 #include "decompose_predicate.h"
 #include "collect_stream_variables.h"
 #include "count_elements.h"
-#include "stream_variable_flow_info.h"
+#include "stream_variable_availability.h"
 
 namespace yugawara::analyzer::details {
 
@@ -199,6 +199,30 @@ void append(term_list& terms, term_list others) {
     return make_balanced_binary(scalar::binary_operator::conditional_and, std::move(operands));
 }
 
+/**
+ * @brief collects the stream variables in the conditions which may be moved.
+ * @param graph the target graph
+ * @return the variables, may include duplicates
+ */
+[[nodiscard]] std::vector<descriptor::variable> collect_condition_variables(relation::graph_type const& graph) {
+    std::vector<descriptor::variable> results {};
+    auto collect = [&](scalar::expression const& condition) {
+        collect_stream_variables(condition, [&](descriptor::variable const& variable) {
+            results.emplace_back(variable);
+        });
+    };
+    for (auto&& expr : graph) {
+        if (expr.kind() == relation::filter::tag) {
+            collect(unsafe_downcast<relation::filter>(expr).condition());
+        } else if (expr.kind() == relation::intermediate::join::tag) {
+            if (auto condition = unsafe_downcast<relation::intermediate::join>(expr).condition()) {
+                collect(*condition);
+            }
+        }
+    }
+    return results;
+}
+
 // NOTE: avoid error of Boost polymorphic_allocator, this is equivalent to std::pair
 class task_info {
 public:
@@ -238,7 +262,8 @@ public:
             std::optional<std::size_t> max_copied_size) :
         graph_ { graph },
         locations_ { std::move(locations) },
-        rest_copied_size_ { max_copied_size }
+        rest_copied_size_ { max_copied_size },
+        availability_ { graph, collect_condition_variables(graph) }
     {}
 
     void process() {
@@ -488,7 +513,8 @@ private:
     std::optional<remote::details::element_location> locations_;
     std::optional<std::size_t> rest_copied_size_;
     std::vector<task_info> tasks_;
-    stream_variable_flow_info flow_info_; // FIXME: reuse flow info?
+    // NOTE: this pass does not change which input the variables come from, even if it moves or inserts filters
+    stream_variable_availability availability_;
 
     /**
      * @brief acquires the room to copy the term.
@@ -613,11 +639,12 @@ private:
      * @param input the input port
      * @return the predicate
      */
-    [[nodiscard]] std::function<bool(term const&)> available_on(relation::expression::input_port_type const& input) {
+    [[nodiscard]] std::function<bool(term const&)> available_on(
+            relation::expression::input_port_type const& input) const {
         return [this, &input](term const& element) {
             auto&& uses = element.uses();
             return std::all_of(uses.begin(), uses.end(), [&](auto&& use) {
-                return flow_info_.find(use, input).has_value();
+                return availability_.contains(input, use);
             });
         };
     }

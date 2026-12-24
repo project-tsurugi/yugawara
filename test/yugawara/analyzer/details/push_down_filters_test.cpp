@@ -33,6 +33,7 @@
 #include <takatori/relation/intermediate/escape.h>
 
 #include <takatori/scalar/function_call.h>
+#include <takatori/scalar/let.h>
 
 #include <takatori/util/downcast.h>
 
@@ -3176,6 +3177,116 @@ TEST_F(push_down_filters_test, union_relation_nested) {
     EXPECT_EQ(next<relation::filter>(ra.output()).condition(), compare(varref(a0), constant(1)));
     EXPECT_EQ(next<relation::filter>(rb.output()).condition(), compare(varref(b0), constant(1)));
     EXPECT_EQ(next<relation::filter>(rc.output()).condition(), compare(varref(d0), constant(1)));
+}
+
+TEST_F(push_down_filters_test, union_relation_over_join) {
+    /*
+     * scan:ra -\
+     *           join_relation:rj -\
+     * scan:rb -/                   union_relation:ru - filter(x0=1):rf - ...
+     * scan:rc --------------------/
+     * =>
+     * the term goes to rb and rc
+     */
+    relation::graph_type r;
+    auto a0 = bindings.stream_variable("a0");
+    auto b0 = bindings.stream_variable("b0");
+    auto d0 = bindings.stream_variable("d0");
+    auto x0 = bindings.stream_variable("x0");
+    auto&& ra = r.insert(relation::scan { bindings(*i0), { { t0c0, a0 } } });
+    auto&& rb = r.insert(relation::scan { bindings(*i0), { { t0c0, b0 } } });
+    auto&& rc = r.insert(relation::scan { bindings(*i0), { { t0c0, d0 } } });
+    auto&& rj = r.insert(relation::intermediate::join { relation::join_kind::inner });
+    auto&& ru = r.insert(relation::intermediate::union_ { { { b0, d0, x0 } }, relation::set_quantifier::all });
+    auto&& rf = r.insert(relation::filter { compare(varref(x0), constant(1)) });
+    ra.output() >> rj.left();
+    rb.output() >> rj.right();
+    rj.output() >> ru.left();
+    rc.output() >> ru.right();
+    ru.output() >> rf.input();
+
+    connect(rf.output());
+    push_down_selections(r);
+
+    EXPECT_GT(ra.output(), rj.left());
+    EXPECT_EQ(next<relation::filter>(rb.output()).condition(), compare(varref(b0), constant(1)));
+    EXPECT_EQ(next<relation::filter>(rc.output()).condition(), compare(varref(d0), constant(1)));
+}
+
+TEST_F(push_down_filters_test, join_relation_inner_let) {
+    /*
+     * scan:rl -\
+     *           join_relation:rj - filter:rf - ...
+     * scan:rr -/
+     * where rf := (let v0 = cl0 in v0 = 1) AND (let v1 = cr0 in v1 = 2) AND (let v2 = cl0 in v2 = cr0)
+     * =>
+     * scan:rl - filter(let v0 ..) -\
+     *                               join_relation:rj(let v2 ..) - filter:rf(true) - ...
+     * scan:rr - filter(let v1 ..) -/
+     */
+    relation::graph_type r;
+    auto cl0 = bindings.stream_variable("cl0");
+    auto cr0 = bindings.stream_variable("cr0");
+    auto v0 = bindings.local_variable("v0");
+    auto v1 = bindings.local_variable("v1");
+    auto v2 = bindings.local_variable("v2");
+    auto&& rl = r.insert(relation::scan { bindings(*i0), { { t0c0, cl0 } } });
+    auto&& rr = r.insert(relation::scan { bindings(*i1), { { t1c0, cr0 } } });
+    auto&& rj = r.insert(relation::intermediate::join { relation::join_kind::inner });
+
+    auto left_only = [&] {
+        return scalar::let { scalar::let::declarator { v0, varref(cl0) }, compare(varref(v0), constant(1)) };
+    };
+    auto right_only = [&] {
+        return scalar::let { scalar::let::declarator { v1, varref(cr0) }, compare(varref(v1), constant(2)) };
+    };
+    auto both = [&] {
+        return scalar::let { scalar::let::declarator { v2, varref(cl0) }, compare(varref(v2), varref(cr0)) };
+    };
+    auto&& rf = r.insert(relation::filter { land(land(left_only(), right_only()), both()) });
+    rl.output() >> rj.left();
+    rr.output() >> rj.right();
+    rj.output() >> rf.input();
+
+    connect(rf.output());
+    push_down_selections(r);
+
+    EXPECT_EQ(next<relation::filter>(rl.output()).condition(), left_only());
+    EXPECT_EQ(next<relation::filter>(rr.output()).condition(), right_only());
+    ASSERT_TRUE(rj.condition());
+    EXPECT_EQ(*rj.condition(), both());
+    EXPECT_EQ(rf.condition(), boolean(true));
+}
+
+TEST_F(push_down_filters_test, union_relation_let) {
+    /*
+     * scan:rl -\
+     *           union_relation:ru - filter(let v = x0 in v = 1):rf - ...
+     * scan:rr -/
+     * =>
+     * only replaces the stream variables in `let`
+     */
+    relation::graph_type r;
+    auto cl0 = bindings.stream_variable("cl0");
+    auto cr0 = bindings.stream_variable("cr0");
+    auto x0 = bindings.stream_variable("x0");
+    auto v = bindings.local_variable("v");
+    auto&& rl = r.insert(relation::scan { bindings(*i0), { { t0c0, cl0 } } });
+    auto&& rr = r.insert(relation::scan { bindings(*i1), { { t1c0, cr0 } } });
+    auto&& ru = r.insert(relation::intermediate::union_ { { { cl0, cr0, x0 } }, relation::set_quantifier::all });
+    auto condition = [&](descriptor::variable const& column) {
+        return scalar::let { scalar::let::declarator { v, varref(column) }, compare(varref(v), constant(1)) };
+    };
+    auto&& rf = r.insert(relation::filter { condition(x0) });
+    rl.output() >> ru.left();
+    rr.output() >> ru.right();
+    ru.output() >> rf.input();
+
+    connect(rf.output());
+    push_down_selections(r);
+
+    EXPECT_EQ(next<relation::filter>(rl.output()).condition(), condition(cl0));
+    EXPECT_EQ(next<relation::filter>(rr.output()).condition(), condition(cr0));
 }
 
 TEST_F(push_down_filters_test, union_relation_too_many_copies) {
