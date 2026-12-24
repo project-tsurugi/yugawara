@@ -164,6 +164,7 @@ add_library(yugawara
     yugawara/analyzer/details/remove_orphaned_elements.cpp
     yugawara/analyzer/details/decompose_prefix_match.cpp
     yugawara/analyzer/details/decompose_filter.cpp
+    yugawara/analyzer/details/combine_filters.cpp
     yugawara/analyzer/details/count_elements.cpp
     yugawara/analyzer/details/validate_step_plan_size.cpp
     yugawara/analyzer/details/compare_value.cpp

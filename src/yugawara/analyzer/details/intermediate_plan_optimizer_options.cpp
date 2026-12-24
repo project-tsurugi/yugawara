@@ -67,6 +67,14 @@ std::optional<std::size_t> const& intermediate_plan_optimizer_options::max_expre
     return max_expression_growth_;
 }
 
+bool& intermediate_plan_optimizer_options::enable_filter_combining() noexcept {
+    return enable_filter_combining_;
+}
+
+bool intermediate_plan_optimizer_options::enable_filter_combining() const noexcept {
+    return enable_filter_combining_;
+}
+
 remote::location_options& intermediate_plan_optimizer_options::location_options() noexcept {
     return location_options_;
 }

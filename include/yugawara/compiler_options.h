@@ -48,6 +48,12 @@ public:
     static constexpr bool default_enable_external_variable_inlining = false;
 
     /**
+     * @brief the default value for enabling filter combining.
+     * @see enable_filter_combining()
+     */
+    static constexpr bool default_enable_filter_combining = false;
+
+    /**
      * @brief the default value of the maximum row count of the partial limits.
      * @see max_partial_limit_count()
      */
@@ -154,6 +160,20 @@ public:
     [[nodiscard]] bool enable_external_variable_inlining() const noexcept;
 
     /**
+     * @brief returns whether to combine the adjacent `filter` operators into one.
+     * @details The combined condition is a conjunction of the original conditions, from the upstream to the downstream.
+     * @attention Only enable this if the runtime evaluates the conjunction in `filter` from left to right, and stops
+     *      at the first term which is not `TRUE` (that is, `FALSE` or `NULL`).
+     *      Otherwise, the succeeding terms may raise errors for the rows which the preceding terms must reject.
+     * @return true if it is enabled
+     * @return false otherwise
+     */
+    [[nodiscard]] bool& enable_filter_combining() noexcept;
+
+    /// @copydoc enable_filter_combining()
+    [[nodiscard]] bool enable_filter_combining() const noexcept;
+
+    /**
      * @brief returns the limits of the query size.
      * @return the limits
      */
@@ -206,6 +226,7 @@ private:
 
     bool enable_disjunction_range_hinting_ { default_enable_disjunction_range_hinting };
     bool enable_external_variable_inlining_ { default_enable_external_variable_inlining };
+    bool enable_filter_combining_ { default_enable_filter_combining };
     std::size_t max_partial_limit_count_ { default_max_partial_limit_count };
     ::yugawara::query_size_limits query_size_limits_ {};
     remote::location_options location_options_ {};

@@ -1,5 +1,7 @@
 #include <yugawara/analyzer/intermediate_plan_optimizer.h>
 
+#include <algorithm>
+
 #include <gtest/gtest.h>
 
 #include <takatori/scalar/binary.h>
@@ -411,6 +413,40 @@ TEST_F(intermediate_plan_optimizer_test, push_down_selections) {
     auto&& f = next<relation::filter>(in.output());
     EXPECT_GT(f.output(), distinct.input());
     EXPECT_EQ(f.condition(), compare(c0, c1));
+}
+
+TEST_F(intermediate_plan_optimizer_test, enable_filter_combining) {
+    for (bool enabled : { false, true }) {
+        relation::graph_type r;
+        auto c0 = bindings.stream_variable("c0");
+        auto c1 = bindings.stream_variable("c1");
+        auto c2 = bindings.stream_variable("c2");
+        auto&& in = r.insert(relation::scan {
+                bindings(*i0),
+                {
+                        { bindings(t0c0), c0 },
+                        { bindings(t0c1), c1 },
+                        { bindings(t0c2), c2 },
+                },
+        });
+        auto&& filter = r.insert(relation::filter {
+                land(compare(c0, c1), compare(c1, c2)),
+        });
+        auto&& out = r.insert(relation::emit { c0 });
+        in.output() >> filter.input();
+        filter.output() >> out.input();
+
+        auto opts = options();
+        EXPECT_FALSE(opts.enable_filter_combining());
+        opts.enable_filter_combining() = enabled;
+        intermediate_plan_optimizer optimizer { opts };
+        optimizer(r);
+
+        auto count = std::count_if(r.begin(), r.end(), [](auto&& e) {
+            return e.kind() == relation::filter::tag;
+        });
+        EXPECT_EQ(count, enabled ? 1 : 2);
+    }
 }
 
 TEST_F(intermediate_plan_optimizer_test, rewrite_join_operator) {

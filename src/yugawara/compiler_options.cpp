@@ -80,6 +80,14 @@ bool compiler_options::enable_external_variable_inlining() const noexcept {
     return enable_external_variable_inlining_;
 }
 
+bool& compiler_options::enable_filter_combining() noexcept {
+    return enable_filter_combining_;
+}
+
+bool compiler_options::enable_filter_combining() const noexcept {
+    return enable_filter_combining_;
+}
+
 ::yugawara::query_size_limits& compiler_options::query_size_limits() noexcept {
     return query_size_limits_;
 }

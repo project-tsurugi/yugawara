@@ -18,6 +18,7 @@
 #include "details/collect_local_variables.h"
 #include "details/decompose_prefix_match.h"
 #include "details/decompose_filter.h"
+#include "details/combine_filters.h"
 #include "details/decompose_disjunction_range.h"
 #include "details/absorb_limits.h"
 #include "details/path_capability.h"
@@ -118,6 +119,10 @@ void intermediate_plan_optimizer::operator()(::takatori::relation::graph_type& g
     details::remove_redundant_conditions(graph);
     if (options_.runtime_features().contains(runtime_feature::scan_limit)) {
         details::absorb_limits(graph, capability_options);
+    }
+    // NOTE: must be the last, because the preceding passes assume that the conditions are decomposed
+    if (options_.enable_filter_combining()) {
+        details::combine_filters(graph);
     }
 }
 

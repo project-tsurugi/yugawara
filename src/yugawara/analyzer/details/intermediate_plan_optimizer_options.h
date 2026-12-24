@@ -101,6 +101,17 @@ public:
     [[nodiscard]] std::optional<std::size_t> const& max_expression_growth() const noexcept;
 
     /**
+     * @brief returns whether to combine the adjacent `filter` operators into one.
+     * @return true if it is enabled
+     * @return false otherwise
+     * @see compiler_options::enable_filter_combining()
+     */
+    [[nodiscard]] bool& enable_filter_combining() noexcept;
+
+    /// @copydoc enable_filter_combining()
+    [[nodiscard]] bool enable_filter_combining() const noexcept;
+
+    /**
      * @brief returns the options about the execution locations.
      * @details If the symbol location query is present in it, the optimizer moves each term of `filter` conditions
      *      across fences (extension::relation::fence), only if a `filter` operator with the term can be executed
@@ -122,6 +133,7 @@ private:
     bool enable_external_variable_inlining_ {};
     std::size_t max_partial_limit_count_ {};
     std::optional<std::size_t> max_expression_growth_ {};
+    bool enable_filter_combining_ {};
     remote::location_options location_options_ {};
 };
 
