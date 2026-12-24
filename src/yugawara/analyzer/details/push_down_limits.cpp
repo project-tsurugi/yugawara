@@ -19,7 +19,7 @@
 
 #include "row_slice_utils.h"
 #include "path_capability.h"
-#include "stream_variable_flow_info.h"
+#include "stream_variable_availability.h"
 
 namespace yugawara::analyzer::details {
 
@@ -254,7 +254,7 @@ private:
     relation::graph_type& graph_;
     std::size_t max_partial_limit_count_;
     path_capability_options capability_options_;
-    stream_variable_flow_info flow_info_ {};
+    std::optional<stream_variable_availability> availability_ {};
 
     [[nodiscard]] static bool is_partial_limit_target(relation::intermediate::limit const& expr) {
         auto&& slice = expr.row_slice();
@@ -275,8 +275,24 @@ private:
         // NOTE: the count and start position are always immediate in partial limits
         auto&& keys = expr.sort_keys();
         return std::all_of(keys.begin(), keys.end(), [&](auto&& key) {
-            return flow_info_.find(key.variable(), input).has_value();
+            return availability().contains(input, key.variable());
         });
+    }
+
+    // NOTE: this pass does not change which input the variables come from, even if it moves or inserts limits
+    [[nodiscard]] stream_variable_availability const& availability() {
+        if (!availability_) {
+            std::vector<descriptor::variable> sort_keys {};
+            for (auto&& expr : graph_) {
+                if (expr.kind() == relation::intermediate::limit::tag) {
+                    for (auto&& key : unsafe_downcast<relation::intermediate::limit>(expr).sort_keys()) {
+                        sort_keys.emplace_back(key.variable());
+                    }
+                }
+            }
+            availability_.emplace(graph_, sort_keys);
+        }
+        return *availability_;
     }
 
     /**
