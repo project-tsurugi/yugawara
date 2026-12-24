@@ -3130,6 +3130,193 @@ TEST_F(collect_exchange_steps_test, union_all) {
     ASSERT_EQ(r6.columns().size(), 0);
 }
 
+TEST_F(collect_exchange_steps_test, union_all_nested) {
+    /*
+     * scan:r0 -\
+     *           union:u0 -\
+     * scan:r1 -/           \
+     *                       union:u1 - emit:r3
+     * scan:r2 -------------/
+     */
+    relation::graph_type r;
+    auto c00 = bindings.stream_variable("c00");
+    auto c01 = bindings.stream_variable("c01");
+    auto c10 = bindings.stream_variable("c10");
+    auto c20 = bindings.stream_variable("c20");
+    auto c21 = bindings.stream_variable("c21");
+    auto m0 = bindings.stream_variable("m0");
+    auto m1 = bindings.stream_variable("m1");
+    auto co0 = bindings.stream_variable("co0");
+    auto co1 = bindings.stream_variable("co1");
+    auto co2 = bindings.stream_variable("co2");
+    auto& r0 = r.insert(relation::scan { bindings(*i0), { { t0c0, c00 }, { t0c1, c01 }, }, });
+    auto& r1 = r.insert(relation::scan { bindings(*i1), { { t1c0, c10 }, }, });
+    auto& r2 = r.insert(relation::scan { bindings(*i1), { { t1c0, c20 }, { t1c1, c21 }, }, });
+    auto& u0 = r.insert(relation::intermediate::union_ {
+            {
+                    { c00, c10, m0, },
+                    { c01,  {}, m1, },
+            },
+            relation::set_quantifier::all,
+    });
+    // NOTE: reorders the columns, and refers to m0 twice
+    auto& u1 = r.insert(relation::intermediate::union_ {
+            {
+                    { m1, c20, co0, },
+                    { m0, c21, co1, },
+                    { m0,  {}, co2, },
+            },
+            relation::set_quantifier::all,
+    });
+    auto& r3 = r.insert(relation::emit { co0, co1, co2, });
+    r0.output() >> u0.left();
+    r1.output() >> u0.right();
+    u0.output() >> u1.left();
+    r2.output() >> u1.right();
+    u1.output() >> r3.input();
+
+    details::step_plan_builder_options options;
+    plan::graph_type p;
+
+    /*
+     * scan:r0 - offer:o0 -\
+     * scan:r1 - offer:o1 - [forward]:e0 - take_flat:t0 - emit:r3
+     * scan:r2 - offer:o2 -/
+     */
+    details::collect_exchange_steps(r, p, options);
+    ASSERT_EQ(r.size(), 8);
+    ASSERT_EQ(p.size(), 1);
+
+    auto&& o0 = next<offer>(r0.output());
+    auto&& o1 = next<offer>(r1.output());
+    auto&& o2 = next<offer>(r2.output());
+    auto&& t0 = next<take_flat>(r3.input());
+    auto&& e0 = resolve<plan::forward>(t0.source());
+
+    ASSERT_EQ(e0.columns().size(), 3);
+    EXPECT_EQ(e0.columns()[0], co0);
+    EXPECT_EQ(e0.columns()[1], co1);
+    EXPECT_EQ(e0.columns()[2], co2);
+
+    EXPECT_EQ(o0.destination(), t0.source());
+    ASSERT_EQ(o0.columns().size(), 3);
+    EXPECT_EQ(o0.columns()[0].source(), c01);
+    EXPECT_EQ(o0.columns()[0].destination(), co0);
+    EXPECT_EQ(o0.columns()[1].source(), c00);
+    EXPECT_EQ(o0.columns()[1].destination(), co1);
+    EXPECT_EQ(o0.columns()[2].source(), c00);
+    EXPECT_EQ(o0.columns()[2].destination(), co2);
+
+    EXPECT_EQ(o1.destination(), t0.source());
+    ASSERT_EQ(o1.columns().size(), 2);
+    EXPECT_EQ(o1.columns()[0].source(), c10);
+    EXPECT_EQ(o1.columns()[0].destination(), co1);
+    EXPECT_EQ(o1.columns()[1].source(), c10);
+    EXPECT_EQ(o1.columns()[1].destination(), co2);
+
+    EXPECT_EQ(o2.destination(), t0.source());
+    ASSERT_EQ(o2.columns().size(), 2);
+    EXPECT_EQ(o2.columns()[0].source(), c20);
+    EXPECT_EQ(o2.columns()[0].destination(), co0);
+    EXPECT_EQ(o2.columns()[1].source(), c21);
+    EXPECT_EQ(o2.columns()[1].destination(), co1);
+}
+
+TEST_F(collect_exchange_steps_test, union_all_nested_both) {
+    /*
+     * (scan:in[0] UNION ALL scan:in[1]) UNION ALL (scan:in[2] UNION ALL (scan:in[3] UNION ALL scan:in[4]))
+     */
+    relation::graph_type r;
+    std::vector<descriptor::variable> c {};
+    std::vector<relation::scan*> in {};
+    for (std::size_t i = 0; i < 5; ++i) {
+        c.emplace_back(bindings.stream_variable());
+        in.emplace_back(std::addressof(r.insert(relation::scan { bindings(*i0), { { t0c0, c[i] } } })));
+    }
+    auto merge = [&](
+            relation::expression::output_port_type& left, descriptor::variable const& left_column,
+            relation::expression::output_port_type& right, descriptor::variable const& right_column,
+            descriptor::variable const& output) -> relation::intermediate::union_& {
+        auto&& result = r.insert(relation::intermediate::union_ {
+                { { left_column, right_column, output } },
+                relation::set_quantifier::all,
+        });
+        left >> result.left();
+        right >> result.right();
+        return result;
+    };
+    auto m0 = bindings.stream_variable("m0");
+    auto m1 = bindings.stream_variable("m1");
+    auto m2 = bindings.stream_variable("m2");
+    auto co = bindings.stream_variable("co");
+    auto&& u0 = merge(in[0]->output(), c[0], in[1]->output(), c[1], m0);
+    auto&& u1 = merge(in[3]->output(), c[3], in[4]->output(), c[4], m1);
+    auto&& u2 = merge(in[2]->output(), c[2], u1.output(), m1, m2);
+    auto&& u3 = merge(u0.output(), m0, u2.output(), m2, co);
+    auto&& out = r.insert(relation::emit { co });
+    u3.output() >> out.input();
+
+    details::step_plan_builder_options options;
+    plan::graph_type p;
+    details::collect_exchange_steps(r, p, options);
+
+    ASSERT_EQ(p.size(), 1);
+    auto&& take = next<take_flat>(out.input());
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        auto&& o = next<offer>(in[i]->output());
+        EXPECT_EQ(o.destination(), take.source());
+        ASSERT_EQ(o.columns().size(), 1);
+        EXPECT_EQ(o.columns()[0].source(), c[i]);
+        EXPECT_EQ(o.columns()[0].destination(), co);
+    }
+}
+
+TEST_F(collect_exchange_steps_test, union_all_over_union_distinct) {
+    /*
+     * scan:r0 -\
+     *           union[distinct]:u0 -\
+     * scan:r1 -/                     union[all]:u1 - emit:r3
+     * scan:r2 ----------------------/
+     */
+    relation::graph_type r;
+    auto c0 = bindings.stream_variable("c0");
+    auto c1 = bindings.stream_variable("c1");
+    auto c2 = bindings.stream_variable("c2");
+    auto m0 = bindings.stream_variable("m0");
+    auto co = bindings.stream_variable("co");
+    auto&& r0 = r.insert(relation::scan { bindings(*i0), { { t0c0, c0 } } });
+    auto&& r1 = r.insert(relation::scan { bindings(*i0), { { t0c0, c1 } } });
+    auto&& r2 = r.insert(relation::scan { bindings(*i0), { { t0c0, c2 } } });
+    auto&& u0 = r.insert(relation::intermediate::union_ {
+            { { c0, c1, m0 } },
+            relation::set_quantifier::distinct,
+    });
+    auto&& u1 = r.insert(relation::intermediate::union_ {
+            { { m0, c2, co } },
+            relation::set_quantifier::all,
+    });
+    auto&& r3 = r.insert(relation::emit { co });
+    r0.output() >> u0.left();
+    r1.output() >> u0.right();
+    u0.output() >> u1.left();
+    r2.output() >> u1.right();
+    u1.output() >> r3.input();
+
+    details::step_plan_builder_options options;
+    plan::graph_type p;
+    details::collect_exchange_steps(r, p, options);
+
+    // the inputs of the inner union must be distinct before they are merged with r2
+    ASSERT_EQ(p.size(), 2);
+    auto&& o0 = next<offer>(r0.output());
+    auto&& o1 = next<offer>(r1.output());
+    auto&& o2 = next<offer>(r2.output());
+    EXPECT_EQ(o0.destination(), o1.destination());
+    EXPECT_NE(o0.destination(), o2.destination());
+    EXPECT_EQ(resolve<plan::group>(o0.destination()).kind(), plan::group::tag);
+    EXPECT_EQ(o2.destination(), next<take_flat>(r3.input()).source());
+}
+
 TEST_F(collect_exchange_steps_test, union_all_limit_not_redundant) {
     /*
      * scan:r0{count=3} - limit_relation:r1{count=3} -\

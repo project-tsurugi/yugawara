@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include <tsl/hopscotch_map.h>
@@ -272,6 +273,7 @@ private:
     ::tsl::hopscotch_set<relation::intermediate::limit const*> redundant_limits_ {};
     ::tsl::hopscotch_map<relation::intermediate::aggregate const*, std::size_t> ordered_aggregates_ {};
     ::tsl::hopscotch_set<extension::relation::fence const*> redundant_fences_ {};
+    ::tsl::hopscotch_set<relation::expression const*> nested_unions_ {};
 
     template<class T>
     [[nodiscard]] std::vector<T> empty() const noexcept {
@@ -622,6 +624,14 @@ private:
                 return;
             case relation::intermediate::extension::tag:
                 decide_extension(unsafe_downcast<relation::intermediate::extension>(expr));
+                targets_.emplace_back(std::addressof(expr));
+                return;
+            case relation::intermediate::union_::tag:
+                if (is_nested_union_all(unsafe_downcast<relation::intermediate::union_>(expr))) {
+                    // NOTE: the outermost union all rewrites the nested ones together
+                    nested_unions_.emplace(std::addressof(expr));
+                    return;
+                }
                 targets_.emplace_back(std::addressof(expr));
                 return;
             default:
@@ -1025,6 +1035,24 @@ private:
         }
     }
 
+    /**
+     * @brief returns whether or not the given union is merged into the downstream one.
+     * @param expr the target operator
+     * @return true if both the given operator and its downstream are union all
+     * @return false otherwise
+     */
+    static bool is_nested_union_all(relation::intermediate::union_ const& expr) {
+        if (expr.quantifier() != relation::set_quantifier::all) {
+            return false;
+        }
+        auto downstream = expr.output().opposite();
+        if (!downstream || downstream->owner().kind() != relation::intermediate::union_::tag) {
+            return false;
+        }
+        auto&& owner = unsafe_downcast<relation::intermediate::union_>(downstream->owner());
+        return owner.quantifier() == relation::set_quantifier::all;
+    }
+
     void process_fence(extension::relation::fence& expr) {
         /*
          * .. - fence - ..
@@ -1147,50 +1175,101 @@ private:
         source_.erase(expr);
     }
 
+    // an input of (nested) union all, and the mappings from its columns to the output of the outermost union all
+    struct union_all_input {
+        relation::expression::input_port_type* port;
+        std::vector<relation::step::offer::column> columns;
+    };
+
+    // composes the mappings of the given union and the mappings from its output
+    static std::pair<union_all_input, union_all_input> collect_union_all_inputs(
+            relation::intermediate::union_& expr,
+            std::vector<relation::step::offer::column> const& outputs) {
+        using mapping_type = relation::intermediate::union_::mapping;
+        ::tsl::hopscotch_map<descriptor::variable, mapping_type const*> mappings {};
+        for (auto&& mapping : expr.mappings()) {
+            mappings.emplace(mapping.destination(), std::addressof(mapping));
+        }
+        union_all_input left { std::addressof(expr.left()), {} };
+        union_all_input right { std::addressof(expr.right()), {} };
+        for (auto&& output : outputs) {
+            auto it = mappings.find(output.source());
+            if (it == mappings.end()) {
+                throw_exception(std::domain_error(string_builder {}
+                        << "missing column in the nested union: "
+                        << output.source()
+                        << string_builder::to_string));
+            }
+            auto&& mapping = *it->second;
+            // NOTE: fills offer columns temporarily, but the destinations are still stream variables
+            if (mapping.left()) {
+                left.columns.emplace_back(*mapping.left(), output.destination());
+            }
+            if (mapping.right()) {
+                right.columns.emplace_back(*mapping.right(), output.destination());
+            }
+        }
+        return { std::move(left), std::move(right) };
+    }
+
     void process_union_all(relation::intermediate::union_& expr) {
         /*
          * .. -\
-         *      union_relation{all} - ..
-         * .. -/
+         *      union_relation{all} -\
+         * .. -/                      union_relation{all} - ..
+         * .. ----------------------/
          * =>
          * .. - offer -\
-         *              [forward] - take_flat - ..
+         * .. - offer - [forward] - take_flat - ..
          * .. - offer -/
          */
-        auto left_columns = empty<relation::step::offer::column>();
-        auto right_columns = empty<relation::step::offer::column>();
         auto outputs = empty<descriptor::variable>();
-        left_columns.reserve(expr.mappings().size());
-        right_columns.reserve(expr.mappings().size());
-        outputs.reserve(expr.mappings().size());
+        std::vector<relation::step::offer::column> output_columns {};
         for (auto&& mapping : expr.mappings()) {
-            // NOTE: fills offer columns temporary, but the destinations are still stream variables
-            if (mapping.left()) {
-                left_columns.emplace_back(mapping.left().value(), mapping.destination());
-            }
-            if (mapping.right()) {
-                right_columns.emplace_back(mapping.right().value(), mapping.destination());
-            }
             outputs.emplace_back(mapping.destination());
+            output_columns.emplace_back(mapping.destination(), mapping.destination());
         }
         auto&& exchange = destination_.emplace<plan::forward>(
                 outputs,
                 plan::forward::row_slice_type {});
-        auto&& left_offer = add<relation::step::offer>(
-                to_descriptor(exchange),
-                std::move(left_columns));
-        auto&& right_offer = add<relation::step::offer>(
-                to_descriptor(exchange),
-                std::move(right_columns));
+
+        // NOTE: avoids recursive calls, because union all may be deeply nested
+        std::vector<relation::intermediate::union_*> nested {};
+        std::vector<union_all_input> rest {};
+        auto expand = [&](relation::intermediate::union_& target,
+                std::vector<relation::step::offer::column> const& columns) {
+            auto [left, right] = collect_union_all_inputs(target, columns);
+            rest.emplace_back(std::move(right));
+            rest.emplace_back(std::move(left));
+        };
+        expand(expr, output_columns);
+        while (!rest.empty()) {
+            auto input = std::move(rest.back());
+            rest.pop_back();
+            if (auto opposite = input.port->opposite();
+                    opposite && nested_unions_.contains(std::addressof(opposite->owner()))) {
+                auto&& upstream = unsafe_downcast<relation::intermediate::union_>(opposite->owner());
+                nested.emplace_back(std::addressof(upstream));
+                expand(upstream, input.columns);
+                continue;
+            }
+            auto&& offer = add<relation::step::offer>(
+                    to_descriptor(exchange),
+                    std::move(input.columns));
+            migrate(*input.port, offer.input());
+        }
 
         auto&& take = add<relation::step::take_flat>(
                 to_descriptor(exchange),
                 empty<relation::step::take_group::column>());
-
-        migrate(expr.left(), left_offer.input());
-        migrate(expr.right(), right_offer.input());
         migrate(expr.output(), take.output());
 
+        for (auto* target : nested) {
+            target->output().disconnect_all();
+        }
+        for (auto* target : nested) {
+            source_.erase(*target);
+        }
         source_.erase(expr);
     }
 
