@@ -1,10 +1,16 @@
 #include <yugawara/analyzer/details/collect_process_steps.h>
 
+#include <cstddef>
+#include <memory>
+
 #include <gtest/gtest.h>
+
+#include <takatori/util/stack_guard.h>
 
 #include <takatori/type/primitive.h>
 
 #include <takatori/relation/scan.h>
+#include <takatori/relation/buffer.h>
 #include <takatori/relation/emit.h>
 
 #include <takatori/relation/intermediate/join.h>
@@ -220,6 +226,40 @@ TEST_F(collect_process_steps_test, gather) {
     EXPECT_TRUE(p2.operators().contains(r6));
     EXPECT_TRUE(p2.operators().contains(r7));
     EXPECT_TRUE(p2.operators().contains(r3));
+}
+
+TEST_F(collect_process_steps_test, stack_guard) {
+    if (!::takatori::util::run_with_stack_guard([] { return ::takatori::util::is_stack_guard_active(); })) {
+        GTEST_SKIP() << "the stack guard is disabled (ENABLE_STACK_GUARD=OFF)";
+    }
+    /*
+     * scan - buffer - buffer - ... - emit
+     *              \        \
+     *               emit     emit
+     */
+    relation::graph_type r;
+    auto c0 = bindings.stream_variable("c0");
+    auto& head = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, c0 },
+            },
+    });
+    auto* upstream = std::addressof(head.output());
+    for (std::size_t i = 0; i < 50'000; ++i) {
+        auto& branch = r.insert(relation::buffer { 2 });
+        auto& leaf = r.insert(relation::emit { c0 });
+        *upstream >> branch.input();
+        branch.output_ports()[1] >> leaf.input();
+        upstream = std::addressof(branch.output_ports()[0]);
+    }
+    auto& tail = r.insert(relation::emit { c0 });
+    *upstream >> tail.input();
+
+    plan::graph_type result;
+    EXPECT_THROW(
+            ::takatori::util::run_with_stack_guard([&] { collect_process_steps(std::move(r), result); }, 256UL * 1024UL, 64UL * 1024UL),
+            ::takatori::util::stack_guard_error);
 }
 
 } // namespace yugawara::analyzer::details

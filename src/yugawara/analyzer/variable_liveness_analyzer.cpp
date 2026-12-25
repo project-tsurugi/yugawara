@@ -10,6 +10,7 @@
 
 #include <takatori/util/assertion.h>
 #include <takatori/util/exception.h>
+#include <takatori/util/stack_guard.h>
 #include <takatori/util/string_builder.h>
 
 #include <yugawara/binding/extract.h>
@@ -297,6 +298,7 @@ private:
 
     // NOLINTNEXTLINE(readability-function-cognitive-complexity)
     void process(block const* bp, liveness_map& lvs) {
+        ::takatori::util::check_stack_guard();
         auto&& info = get_info(bp);
 
         // collect all defined variables

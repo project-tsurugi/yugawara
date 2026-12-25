@@ -5,6 +5,7 @@
 
 #include <takatori/util/assertion.h>
 #include <takatori/util/exception.h>
+#include <takatori/util/stack_guard.h>
 #include <takatori/util/string_builder.h>
 
 namespace yugawara::analyzer::details {
@@ -52,6 +53,7 @@ private:
     std::vector<relation::expression const*> work_;
 
     void do_collect(relation::expression const& first) {
+        ::takatori::util::check_stack_guard();
         relation::expression const* current = std::addressof(first);
         while (true) {
             if (current->input_ports().size() >= 2) {

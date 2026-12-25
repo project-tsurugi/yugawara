@@ -5,6 +5,7 @@
 #include <takatori/util/assertion.h>
 #include <takatori/util/exception.h>
 #include <takatori/util/optional_ptr.h>
+#include <takatori/util/stack_guard.h>
 #include <takatori/util/string_builder.h>
 
 #include <yugawara/extension/relation/fence.h>
@@ -209,6 +210,7 @@ stream_variable_flow_info::entry_type& stream_variable_flow_info::entry(
 optional_ptr<stream_variable_flow_info::entry_type> stream_variable_flow_info::find(
         descriptor::variable const& variable,
         relation::expression::input_port_type const& port) {
+    ::takatori::util::check_stack_guard();
     auto&& e = entry(port);
     if (e.find(variable)) {
         return e;
@@ -227,6 +229,7 @@ optional_ptr<stream_variable_flow_info::entry_type> stream_variable_flow_info::f
 void stream_variable_flow_info::each(
         relation::expression::input_port_type const& port,
         consumer_type const& consumer) {
+    ::takatori::util::check_stack_guard();
     auto&& e = entry(port);
     e.each(consumer);
     BOOST_ASSERT(e.originator()); // NOLINT

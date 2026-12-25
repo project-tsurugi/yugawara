@@ -1,6 +1,11 @@
 #include <yugawara/analyzer/variable_liveness_analyzer.h>
 
+#include <cstddef>
+#include <memory>
+
 #include <gtest/gtest.h>
+
+#include <takatori/util/stack_guard.h>
 
 #include <takatori/graph/graph.h>
 
@@ -14,6 +19,7 @@
 #include <takatori/relation/filter.h>
 #include <takatori/relation/project.h>
 #include <takatori/relation/buffer.h>
+#include <takatori/relation/emit.h>
 #include <takatori/relation/identify.h>
 #include <takatori/relation/step/offer.h>
 #include <takatori/relation/step/take_flat.h>
@@ -904,6 +910,42 @@ TEST_F(variable_liveness_analyzer_test, identify) {
     EXPECT_EQ(eq(n0.kill(), {
             c3,
     }), no_error);
+}
+
+TEST_F(variable_liveness_analyzer_test, stack_guard) {
+    if (!::takatori::util::run_with_stack_guard([] { return ::takatori::util::is_stack_guard_active(); })) {
+        GTEST_SKIP() << "the stack guard is disabled (ENABLE_STACK_GUARD=OFF)";
+    }
+    /*
+     * take_flat - buffer - buffer - ... - emit
+     *                   \        \
+     *                    emit     emit
+     */
+    rgraph rg;
+    auto&& c1 = bindings.stream_variable("c1");
+    auto&& head = rg.insert(take {
+            bindings.exchange(f1),
+            {
+                    { f1.columns()[0], c1 },
+            },
+    });
+    auto* upstream = std::addressof(head.output());
+    for (std::size_t i = 0; i < 1'000; ++i) {
+        auto&& branch = rg.insert(buffer { 2 });
+        auto&& leaf = rg.insert(relation::emit { c1 });
+        *upstream >> branch.input();
+        branch.output_ports()[1] >> leaf.input();
+        upstream = std::addressof(branch.output_ports()[0]);
+    }
+    auto&& tail = rg.insert(relation::emit { c1 });
+    *upstream >> tail.input();
+
+    auto bg = block_builder::build(rg);
+    variable_liveness_analyzer analyzer { bg };
+    auto&& b0 = *find_unique_head(bg);
+    EXPECT_THROW(
+            ::takatori::util::run_with_stack_guard([&] { (void) analyzer.inspect(b0); }, 256UL * 1024UL, 64UL * 1024UL),
+            ::takatori::util::stack_guard_error);
 }
 
 } // namespace yugawara::analyzer

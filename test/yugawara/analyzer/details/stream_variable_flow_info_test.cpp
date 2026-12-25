@@ -1,6 +1,11 @@
 #include <yugawara/analyzer/details/stream_variable_flow_info.h>
 
+#include <cstddef>
+#include <memory>
+
 #include <gtest/gtest.h>
+
+#include <takatori/util/stack_guard.h>
 
 #include <takatori/type/primitive.h>
 #include <takatori/type/table.h>
@@ -895,6 +900,51 @@ TEST_F(stream_variable_flow_info_test, fence) {
     EXPECT_EQ(entry->originator(), r0);
     EXPECT_EQ(entry->find(c1), r0);
     EXPECT_EQ(entry->find(c2), r0);
+}
+
+TEST_F(stream_variable_flow_info_test, stack_guard) {
+    if (!::takatori::util::run_with_stack_guard([] { return ::takatori::util::is_stack_guard_active(); })) {
+        GTEST_SKIP() << "the stack guard is disabled (ENABLE_STACK_GUARD=OFF)";
+    }
+    /*
+     * scan - join - join - ... - (input)
+     *       /      /
+     *   scan   scan
+     */
+    relation::graph_type r;
+    auto c0 = bindings.stream_variable("c0");
+    auto&& head = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, c0 },
+            },
+    });
+    stream_variable_flow_info info;
+    auto* upstream = std::addressof(head.output());
+    for (std::size_t i = 0; i < 10'000; ++i) {
+        auto&& right = r.insert(relation::scan {
+                bindings(*i1),
+                {
+                        { t1c0, bindings.stream_variable("r") },
+                },
+        });
+        auto&& join = r.insert(relation::intermediate::join { relation::join_kind::inner });
+        *upstream >> join.left();
+        right.output() >> join.right();
+        // NOTE: cache the entries first, because building them also checks the stack guard
+        (void) info.entry(join.left());
+        upstream = std::addressof(join.output());
+    }
+    auto&& input = connect(*upstream);
+    (void) info.entry(input);
+
+    auto unknown = bindings.stream_variable("unknown");
+    EXPECT_THROW(
+            ::takatori::util::run_with_stack_guard([&] { (void) info.find(unknown, input); }, 256UL * 1024UL, 64UL * 1024UL),
+            ::takatori::util::stack_guard_error);
+    EXPECT_THROW(
+            ::takatori::util::run_with_stack_guard([&] { info.each(input, [](auto&&) {}); }, 256UL * 1024UL, 64UL * 1024UL),
+            ::takatori::util::stack_guard_error);
 }
 
 } // namespace yugawara::analyzer::details
