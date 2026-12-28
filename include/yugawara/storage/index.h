@@ -17,7 +17,20 @@
 namespace yugawara::storage {
 
 /**
- * @brief the index key element.
+ * @brief represents an index of a table.
+ * @details The entries of an index correspond one-to-one to the rows of its origin table
+ *      (that is, to the entries of the primary index):
+ *
+ *   - each row has exactly one entry in the index
+ *   - the position of the entry in the index is determined only by the values of the index key columns
+ *     and the primary key columns of the row
+ *
+ *   Consumers of this index can rely on the above conditions. For example, the SQL compiler assumes that
+ *   scanning the index never provides the same row twice, even if the statement updates the row during the scan,
+ *   unless it changes the index key columns or the primary key columns.
+ * @attention this object does not validate the above conditions: the producer must satisfy them.
+ *      To introduce indices which do not satisfy them (e.g. multi-valued indices), they must be distinguishable
+ *      by index_feature, and the consumers must be revised.
  */
 class index {
 public:
