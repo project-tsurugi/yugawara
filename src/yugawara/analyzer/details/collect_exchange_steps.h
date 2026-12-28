@@ -41,6 +41,12 @@ namespace yugawara::analyzer::details {
  *
  *      The upstream `limit` must not have any group keys nor the start position.
  *
+ *      This also guarantees that each `write` operator never affects what the same plan reads from its table:
+ *      the `write` never starts until its upstream finishes reading the table, unless it never interferes with
+ *      the reads (see never_interferes_with_reader()).
+ *      For this purpose, the resulting plan may have additional `forward` exchanges, and some of the `forward`
+ *      exchanges may be blocking (see plan::forward::blocking()).
+ *
  * @attention The source plan must not contain the `filter` operators whose condition is just `TRUE`
  *      (see remove_redundant_conditions()), because this treats them as the regular `filter` operators
  *      in the path between the `scan` and the `limit`, or between the `limit` and the `emit`.

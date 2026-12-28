@@ -110,6 +110,7 @@ add_library(yugawara
     yugawara/analyzer/details/step_plan_builder_options.cpp
     yugawara/analyzer/details/collect_process_steps.cpp
     yugawara/analyzer/details/collect_exchange_steps.cpp
+    yugawara/analyzer/details/never_interferes_with_reader.cpp
     yugawara/analyzer/details/collect_step_relations.cpp
     yugawara/analyzer/details/stream_variable_rewriter_context.cpp
     yugawara/analyzer/details/exchange_column_info.cpp

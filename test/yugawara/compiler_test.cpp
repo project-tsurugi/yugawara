@@ -1083,13 +1083,76 @@ TEST_F(compiler_test, graph_emit) {
     }
 }
 
+TEST_F(compiler_test, graph_insert_self_reference) {
+    /*
+     * scan(T0) - write{insert}(T0)
+     */
+    relation::graph_type r;
+    auto c0 = bindings.stream_variable("c0");
+    auto c1 = bindings.stream_variable("c1");
+    auto&& in = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { bindings(t0c0), c0 },
+                    { bindings(t0c1), c1 },
+            },
+    });
+    auto&& out = r.insert(relation::write {
+            relation::write_kind::insert,
+            bindings(*i0),
+            {
+                    { c1, bindings(t0c0) },
+            },
+            {
+                    { c1, bindings(t0c0) },
+                    { c0, bindings(t0c1) },
+            },
+    });
+    in.output() >> out.input();
+
+    auto result = compiler()(options(), std::move(r));
+    ASSERT_TRUE(result);
+
+    /*
+     * scan(T0) - offer - [forward{blocking}] - take_flat - write{insert}(T0)
+     */
+    auto&& c = downcast<statement::execute>(result.statement());
+    ASSERT_EQ(c.execution_plan().size(), 3);
+    auto&& p0 = find(c.execution_plan(), in);
+    auto&& p1 = find(c.execution_plan(), out);
+    ASSERT_NE(p0, p1);
+    ASSERT_EQ(p0.downstreams().size(), 1);
+    ASSERT_EQ(p1.upstreams().size(), 1);
+    ASSERT_EQ(p0.downstreams()[0], p1.upstreams()[0]);
+    auto&& e0 = downcast<plan::forward>(p1.upstreams()[0]);
+    EXPECT_TRUE(e0.blocking());
+    EXPECT_EQ(e0.columns().size(), 2);
+
+    dump(result);
+}
+
 TEST_F(compiler_test, graph_update) {
+    // NOTE: without the primary key, the write is isolated by an extra exchange (see collect_exchange_steps())
+    auto primary = storages->add_index({
+            t0,
+            "T0",
+            {
+                    t0c0,
+            },
+            {},
+            {
+                    storage::index_feature::primary,
+                    storage::index_feature::find,
+                    storage::index_feature::scan,
+                    storage::index_feature::unique,
+            },
+    });
     relation::graph_type r;
     auto c0 = bindings.stream_variable("c0");
     auto c1 = bindings.stream_variable("c1");
     auto c2 = bindings.stream_variable("c2");
     auto&& in = r.insert(relation::scan {
-            bindings(*i0),
+            bindings(*primary),
             {
                     { bindings(t0c0), c0 },
                     { bindings(t0c1), c1 },
@@ -1112,7 +1175,7 @@ TEST_F(compiler_test, graph_update) {
     });
     auto&& out = r.insert(relation::write {
             relation::write_kind::update,
-            bindings(*i0),
+            bindings(*primary),
             {
                     { c0, bindings(t0c0) },
             },

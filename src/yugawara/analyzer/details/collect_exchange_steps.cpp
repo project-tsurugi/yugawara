@@ -14,6 +14,11 @@
 #include <takatori/scalar/compare.h>
 
 #include <takatori/relation/emit.h>
+#include <takatori/relation/find.h>
+#include <takatori/relation/join_find.h>
+#include <takatori/relation/join_scan.h>
+#include <takatori/relation/scan.h>
+#include <takatori/relation/write.h>
 
 #include <takatori/relation/intermediate/dispatch.h>
 
@@ -40,10 +45,14 @@
 #include <takatori/util/string_builder.h>
 
 #include <yugawara/analyzer/balanced_binary.h>
+#include <yugawara/binding/extract.h>
 #include <yugawara/binding/factory.h>
 #include <yugawara/extension/relation/fence.h>
+#include <yugawara/storage/index.h>
+#include <yugawara/storage/table.h>
 
 #include "detect_join_endpoint_style.h"
+#include "never_interferes_with_reader.h"
 #include "row_slice_utils.h"
 #include "path_capability.h"
 #include "ordered_relation.h"
@@ -68,6 +77,28 @@ optional_ptr<descriptor::variable> extract_if_variable_ref(scalar::expression& e
         return unsafe_downcast<scalar::variable_reference>(expr).variable();
     }
     return {};
+}
+
+// returns the table which the operator directly reads, or empty if it does not read any tables (e.g. reads an exchange)
+optional_ptr<storage::table const> extract_read_table(relation::expression const& expr) {
+    auto extract = [](descriptor::relation const& source) -> optional_ptr<storage::table const> {
+        if (auto index = binding::extract_if<storage::index>(source)) {
+            return index->table();
+        }
+        return {};
+    };
+    switch (expr.kind()) {
+        case relation::find::tag:
+            return extract(unsafe_downcast<relation::find>(expr).source());
+        case relation::scan::tag:
+            return extract(unsafe_downcast<relation::scan>(expr).source());
+        case relation::join_find::tag:
+            return extract(unsafe_downcast<relation::join_find>(expr).source());
+        case relation::join_scan::tag:
+            return extract(unsafe_downcast<relation::join_scan>(expr).source());
+        default:
+            return {};
+    }
 }
 
 bool is_empty(relation::intermediate::limit const& expr) {
@@ -135,27 +166,13 @@ public:
         operator()(static_cast<relation::expression&>(expr));
     }
 
+    void operator()(relation::write& expr) {
+        // NOTE: only the write operators which must be isolated from their upstream are scheduled (see decide_write())
+        insert_blocking_forward(expr.input());
+    }
+
     void operator()(relation::intermediate::join& expr) {
-        if (!options_.runtime_features().contains(runtime_feature::broadcast_exchange)) {
-            process_cogroup_join(expr);
-            return;
-        }
-        using kind = join_info::strategy_type;
-        if (auto info = options_.find(expr)) {
-            switch (info->strategy()) {
-                case kind::cogroup:
-                    process_cogroup_join(expr);
-                    return;
-                case kind::broadcast:
-                    process_broadcast_join(expr);
-                    return;
-            }
-            std::abort();
-        }
-        auto availables = available_join_strategies(expr);
-        if (availables.contains(kind::cogroup)) {
-            process_cogroup_join(expr);
-        } else if (availables.contains(kind::broadcast)) {
+        if (broadcast_joins_.contains(std::addressof(expr))) {
             process_broadcast_join(expr);
         } else {
             process_cogroup_join(expr);
@@ -228,12 +245,12 @@ public:
         }
         shrink_duplicated_variables(expr.group_keys());
 
-        if (auto iter = ordered_limits_.find(std::addressof(expr)); iter != ordered_limits_.end()) {
-            process_limit_flat(expr, iter->second);
-        } else if (expr.group_keys().empty() && expr.sort_keys().empty()) {
-            process_limit_flat(expr, {});
-        } else {
+        if (!is_flat_limit(expr)) {
             process_limit_group(expr);
+        } else if (auto iter = ordered_limits_.find(std::addressof(expr)); iter != ordered_limits_.end()) {
+            process_limit_flat(expr, iter->second);
+        } else {
+            process_limit_flat(expr, {});
         }
     }
 
@@ -274,6 +291,9 @@ private:
     ::tsl::hopscotch_map<relation::intermediate::aggregate const*, std::size_t> ordered_aggregates_ {};
     ::tsl::hopscotch_set<extension::relation::fence const*> redundant_fences_ {};
     ::tsl::hopscotch_set<relation::expression const*> nested_unions_ {};
+    ::tsl::hopscotch_set<relation::expression const*> broadcast_joins_ {};
+    ::tsl::hopscotch_set<storage::table const*> read_tables_ {};
+    ::tsl::hopscotch_set<relation::expression const*> blocking_forwards_ {};
 
     template<class T>
     [[nodiscard]] std::vector<T> empty() const noexcept {
@@ -607,6 +627,10 @@ private:
      */
     void decide(relation::expression& expr) {
         switch (expr.kind()) {
+            case relation::intermediate::join::tag:
+                decide_join(unsafe_downcast<relation::intermediate::join>(expr));
+                targets_.emplace_back(std::addressof(expr));
+                return;
             case relation::intermediate::limit::tag:
                 decide_limit(unsafe_downcast<relation::intermediate::limit>(expr));
                 targets_.emplace_back(std::addressof(expr));
@@ -617,6 +641,17 @@ private:
             case relation::intermediate::aggregate::tag:
                 decide_aggregate(unsafe_downcast<relation::intermediate::aggregate>(expr));
                 targets_.emplace_back(std::addressof(expr));
+                return;
+            case relation::find::tag:
+            case relation::scan::tag:
+            case relation::join_find::tag:
+            case relation::join_scan::tag:
+                if (auto table = extract_read_table(expr)) {
+                    read_tables_.emplace(table.get());
+                }
+                return;
+            case relation::write::tag:
+                decide_write(unsafe_downcast<relation::write>(expr));
                 return;
             case relation::emit::tag:
                 decide_emit(unsafe_downcast<relation::emit>(expr));
@@ -639,6 +674,29 @@ private:
                     targets_.emplace_back(std::addressof(expr));
                 }
                 return;
+        }
+    }
+
+    /**
+     * @brief decides the strategy of the given join.
+     * @details If the join takes the broadcast strategy, it is registered into broadcast_joins_.
+     *      Otherwise, the join takes the cogroup strategy.
+     * @param expr the target join
+     */
+    void decide_join(relation::intermediate::join const& expr) {
+        using kind = join_info::strategy_type;
+        if (!options_.runtime_features().contains(runtime_feature::broadcast_exchange)) {
+            return;
+        }
+        if (auto info = options_.find(expr)) {
+            if (info->strategy() == kind::broadcast) {
+                broadcast_joins_.emplace(std::addressof(expr));
+            }
+            return;
+        }
+        auto availables = available_join_strategies(expr);
+        if (!availables.contains(kind::cogroup) && availables.contains(kind::broadcast)) {
+            broadcast_joins_.emplace(std::addressof(expr));
         }
     }
 
@@ -1017,6 +1075,139 @@ private:
     }
 
     /**
+     * @brief decides whether the given write operator is isolated from its upstream by a blocking forward exchange.
+     * @details The write operator must not start until its upstream finishes reading the table to write.
+     *      Otherwise, the upstream may read the rows which are already modified by the same statement.
+     *      Then, the write operator is scheduled into targets_ to insert a blocking forward exchange just before it,
+     *      except the following cases:
+     *
+     *      - no operators read the table to write
+     *      - no operators in the same process read the table, that is, the write is already separated from them by
+     *        the nearest upstream exchange. The group and aggregate exchanges always wait for their whole input,
+     *        and the forward exchange becomes blocking (see blocking_forwards_)
+     *      - the only operator reading the table in the same process provides the rows to write
+     *        (see never_interferes_with_reader())
+     *
+     *      This does not consider moving the exchange to more upstream, even if it reduces the exchanged rows.
+     * @param expr the target write operator
+     */
+    void decide_write(relation::write& expr) {
+        auto&& table = binding::extract<storage::index>(expr.destination()).table();
+        if (!read_tables_.contains(std::addressof(table))) {
+            return;
+        }
+        auto upstream = trace_table_readers(expr.input(), table);
+        if (upstream.readers.empty()) {
+            if (upstream.exchange && is_forward_required(*upstream.exchange)) {
+                blocking_forwards_.emplace(upstream.exchange.get());
+            }
+            return;
+        }
+        if (upstream.readers.size() == 1 && never_interferes_with_reader(expr, *upstream.readers.front())) {
+            return;
+        }
+        targets_.emplace_back(std::addressof(expr));
+    }
+
+    /**
+     * @brief the result of trace_table_readers().
+     */
+    struct table_readers {
+        /// @brief the operators which read the table, in the same process.
+        std::vector<relation::expression const*> readers {};
+
+        /// @brief the operator which will be the nearest upstream exchange, or empty if it is absent.
+        optional_ptr<relation::expression const> exchange {};
+    };
+
+    /**
+     * @brief collects the operators which read the table, in the upstream of the given input port.
+     * @details This stops at the operator which will be replaced with exchanges (see is_exchange_required()),
+     *      so that the resulting readers will be in the same process as the owner of the input port.
+     *      This must be called after all upstream operators are decided (see decide()).
+     * @param input the input port where the trace starts
+     * @param table the target table
+     * @return the operators which read the table, and the nearest upstream exchange
+     */
+    [[nodiscard]] table_readers trace_table_readers(
+            relation::expression::input_port_type const& input,
+            storage::table const& table) const {
+        table_readers result {};
+        auto upstream = input.opposite();
+        while (upstream) {
+            auto&& owner = upstream->owner();
+            if (is_exchange_required(owner)) {
+                result.exchange = owner;
+                break;
+            }
+            if (extract_read_table(owner).get() == std::addressof(table)) {
+                result.readers.emplace_back(std::addressof(owner));
+            }
+            if (owner.input_ports().empty()) {
+                break;
+            }
+            // NOTE: the main input is always the first one.
+            // The right input of the broadcast joins is out of this trace, because it is already separated by
+            // the broadcast exchange: the joins never provide any rows until the exchange has all rows
+            upstream = owner.input_ports()[0].opposite();
+        }
+        return result;
+    }
+
+    /**
+     * @brief returns whether or not the given operator splits the process by an exchange on its main input.
+     * @details This must be called after the operator is decided (see decide()).
+     * @param expr the target operator
+     * @return true if the operator will be replaced with one or more exchanges
+     * @return false if it will be removed, or its upstream and downstream will be in the same process
+     */
+    [[nodiscard]] bool is_exchange_required(relation::expression const& expr) const {
+        switch (expr.kind()) {
+            case relation::intermediate::escape::tag:
+                return false;
+            case relation::intermediate::join::tag:
+                return !broadcast_joins_.contains(std::addressof(expr));
+            case relation::intermediate::limit::tag:
+                return !redundant_limits_.contains(std::addressof(unsafe_downcast<relation::intermediate::limit>(expr)));
+            case relation::intermediate::extension::tag:
+                return !is_redundant_fence(expr);
+            default:
+                return !relation::is_available_in_step_plan(expr.kind());
+        }
+    }
+
+    /**
+     * @brief returns whether or not the given operator will be replaced with a forward exchange.
+     * @param expr the target operator, which must satisfy is_exchange_required()
+     * @return true if the exchange is a forward exchange
+     * @return false if the exchange is other than forward exchange
+     */
+    [[nodiscard]] bool is_forward_required(relation::expression const& expr) const {
+        switch (expr.kind()) {
+            case relation::intermediate::limit::tag:
+                return is_flat_limit(unsafe_downcast<relation::intermediate::limit>(expr));
+            case relation::intermediate::union_::tag:
+                return unsafe_downcast<relation::intermediate::union_>(expr).quantifier()
+                        == relation::set_quantifier::all;
+            case relation::intermediate::extension::tag:
+                return extension::relation::fence::is_instance(expr);
+            default:
+                return false;
+        }
+    }
+
+    // whether the limit becomes a forward exchange, instead of a group exchange
+    [[nodiscard]] bool is_flat_limit(relation::intermediate::limit const& expr) const {
+        return ordered_limits_.contains(std::addressof(expr))
+                || (expr.group_keys().empty() && expr.sort_keys().empty());
+    }
+
+    [[nodiscard]] bool is_redundant_fence(relation::expression const& expr) const {
+        return extension::relation::fence::is_instance(expr)
+                && redundant_fences_.contains(std::addressof(unsafe_downcast<extension::relation::fence>(expr)));
+    }
+
+    /**
      * @brief decides how to rewrite the given extension operator.
      * @details A fence becomes a forward exchange, or is just removed if its upstream is also a fence,
      *      because the consecutive fences must be merged into a single exchange.
@@ -1060,6 +1251,7 @@ private:
          * .. - offer - [forward] - take_flat - ..
          */
         auto&& exchange = destination_.emplace<plan::forward>(plan::forward::row_slice_type {});
+        exchange.blocking(blocking_forwards_.contains(std::addressof(expr)));
         auto&& offer = add_offer(exchange);
 
         auto&& take = add<relation::step::take_flat>(
@@ -1120,6 +1312,7 @@ private:
          * .. - offer -  [forward{limit=N, ordering=O}] - take_flat - ..
          */
         auto&& exchange = destination_.emplace<plan::forward>(std::move(expr.row_slice()), ordering);
+        exchange.blocking(blocking_forwards_.contains(std::addressof(expr)));
         auto&& offer = add_offer(exchange);
 
         auto&& take = add<relation::step::take_flat>(
@@ -1141,6 +1334,21 @@ private:
         auto&& exchange = destination_.emplace<plan::forward>(
                 plan::forward::row_slice_type { {}, count },
                 plan::forward::ordering_type { plan::forward_ordering::respect_input });
+        insert_exchange(input, exchange);
+    }
+
+    void insert_blocking_forward(relation::expression::input_port_type& input) {
+        /*
+         * .. - write - ..
+         * =>
+         * .. - offer - [forward{blocking}] - take_flat - write - ..
+         */
+        auto&& exchange = destination_.emplace<plan::forward>(plan::forward::row_slice_type {});
+        exchange.blocking(true);
+        insert_exchange(input, exchange);
+    }
+
+    void insert_exchange(relation::expression::input_port_type& input, plan::forward const& exchange) {
         auto&& offer = add_offer(exchange);
         auto&& take = add<relation::step::take_flat>(
                 to_descriptor(exchange),
@@ -1232,6 +1440,7 @@ private:
         auto&& exchange = destination_.emplace<plan::forward>(
                 outputs,
                 plan::forward::row_slice_type {});
+        exchange.blocking(blocking_forwards_.contains(std::addressof(expr)));
 
         // NOTE: avoids recursive calls, because union all may be deeply nested
         std::vector<relation::intermediate::union_*> nested {};

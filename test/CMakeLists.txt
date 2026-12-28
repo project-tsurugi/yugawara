@@ -103,6 +103,8 @@ add_test_executable(yugawara/analyzer/step_plan_builder_test.cpp)
 
 # planner
 add_test_executable(yugawara/analyzer/details/collect_exchange_steps_test.cpp)
+add_test_executable(yugawara/analyzer/details/collect_exchange_steps_write_test.cpp)
+add_test_executable(yugawara/analyzer/details/never_interferes_with_reader_test.cpp)
 add_test_executable(yugawara/analyzer/details/collect_process_steps_test.cpp)
 add_test_executable(yugawara/analyzer/details/step_relation_collector_test.cpp)
 add_test_executable(yugawara/analyzer/details/scalar_expression_variable_rewriter_test.cpp)
