@@ -54,6 +54,12 @@ public:
     static constexpr bool default_enable_filter_combining = false;
 
     /**
+     * @brief the default value for enabling write-read isolation.
+     * @see enable_write_read_isolation()
+     */
+    static constexpr bool default_enable_write_read_isolation = true;
+
+    /**
      * @brief the default value of the maximum row count of the partial limits.
      * @see max_partial_limit_count()
      */
@@ -174,6 +180,22 @@ public:
     [[nodiscard]] bool enable_filter_combining() const noexcept;
 
     /**
+     * @brief returns whether to isolate `write` operators from the operators which read the same table.
+     * @details If this is enabled, the `write` operators never affect what the same statement reads.
+     *      For this purpose, the compiler may insert additional `forward` exchanges into the execution plan,
+     *      or make some of the `forward` exchanges blocking (see takatori::plan::forward::blocking()).
+     *      Such plans need extra memory to keep the rows to write, and may take longer.
+     * @attention If this is disabled, the statements which read the table to write may produce wrong results,
+     *      or may never complete, unless the runtime prevents it.
+     * @return true if it is enabled
+     * @return false otherwise
+     */
+    [[nodiscard]] bool& enable_write_read_isolation() noexcept;
+
+    /// @copydoc enable_write_read_isolation()
+    [[nodiscard]] bool enable_write_read_isolation() const noexcept;
+
+    /**
      * @brief returns the limits of the query size.
      * @return the limits
      */
@@ -227,6 +249,7 @@ private:
     bool enable_disjunction_range_hinting_ { default_enable_disjunction_range_hinting };
     bool enable_external_variable_inlining_ { default_enable_external_variable_inlining };
     bool enable_filter_combining_ { default_enable_filter_combining };
+    bool enable_write_read_isolation_ { default_enable_write_read_isolation };
     std::size_t max_partial_limit_count_ { default_max_partial_limit_count };
     ::yugawara::query_size_limits query_size_limits_ {};
     remote::location_options location_options_ {};

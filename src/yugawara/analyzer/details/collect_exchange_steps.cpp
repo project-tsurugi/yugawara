@@ -1089,9 +1089,13 @@ private:
      *        (see never_interferes_with_reader())
      *
      *      This does not consider moving the exchange to more upstream, even if it reduces the exchanged rows.
+     *      This does nothing if step_plan_builder_options::enable_write_read_isolation() is disabled.
      * @param expr the target write operator
      */
     void decide_write(relation::write& expr) {
+        if (!options_.enable_write_read_isolation()) {
+            return;
+        }
         auto&& table = binding::extract<storage::index>(expr.destination()).table();
         if (!read_tables_.contains(std::addressof(table))) {
             return;

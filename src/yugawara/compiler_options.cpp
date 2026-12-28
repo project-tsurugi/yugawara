@@ -88,6 +88,14 @@ bool compiler_options::enable_filter_combining() const noexcept {
     return enable_filter_combining_;
 }
 
+bool& compiler_options::enable_write_read_isolation() noexcept {
+    return enable_write_read_isolation_;
+}
+
+bool compiler_options::enable_write_read_isolation() const noexcept {
+    return enable_write_read_isolation_;
+}
+
 ::yugawara::query_size_limits& compiler_options::query_size_limits() noexcept {
     return query_size_limits_;
 }

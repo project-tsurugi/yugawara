@@ -52,6 +52,17 @@ public:
     [[nodiscard]] ::yugawara::query_size_limits const& query_size_limits() const noexcept;
 
     /**
+     * @brief returns whether to isolate `write` operators from the operators which read the same table.
+     * @return true if it is enabled
+     * @return false otherwise
+     * @see compiler_options::enable_write_read_isolation()
+     */
+    [[nodiscard]] bool& enable_write_read_isolation() noexcept;
+
+    /// @copydoc enable_write_read_isolation()
+    [[nodiscard]] bool enable_write_read_isolation() const noexcept;
+
+    /**
      * @brief registers hint for the given join operation.
      * @param expr the join operation
      * @param info the hint information
@@ -88,6 +99,7 @@ private:
     aggregate_hint_map aggregate_hints_;
     runtime_feature_set runtime_features_ { runtime_feature_all };
     ::yugawara::query_size_limits query_size_limits_ {};
+    bool enable_write_read_isolation_ { true };
 };
 
 } // namespace yugawara::analyzer::details

@@ -41,7 +41,8 @@ namespace yugawara::analyzer::details {
  *
  *      The upstream `limit` must not have any group keys nor the start position.
  *
- *      This also guarantees that each `write` operator never affects what the same plan reads from its table:
+ *      If step_plan_builder_options::enable_write_read_isolation() is enabled,
+ *      this also guarantees that each `write` operator never affects what the same plan reads from its table:
  *      the `write` never starts until its upstream finishes reading the table, unless it never interferes with
  *      the reads (see never_interferes_with_reader()).
  *      For this purpose, the resulting plan may have additional `forward` exchanges, and some of the `forward`

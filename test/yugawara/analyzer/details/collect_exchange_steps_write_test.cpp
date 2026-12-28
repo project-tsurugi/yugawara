@@ -656,4 +656,24 @@ TEST_F(collect_exchange_steps_write_test, read_after_forward) {
     expect_inserted(w, 1);
 }
 
+TEST_F(collect_exchange_steps_write_test, disabled) {
+    // scan(T) - insert(T)
+    auto& in = scan_t();
+    auto& w = insert_t(v, g);
+    in.output() >> w.input();
+    options.enable_write_read_isolation() = false;
+    expect_no_forwards();
+}
+
+TEST_F(collect_exchange_steps_write_test, disabled_keep_forward) {
+    // scan(T) - limit - insert(T)
+    auto& in = scan_t();
+    auto& l = limit();
+    auto& w = insert_t(v, g);
+    in.output() >> l.input();
+    l.output() >> w.input();
+    options.enable_write_read_isolation() = false;
+    expect_existing_forward(false);
+}
+
 } // namespace yugawara::analyzer::details

@@ -225,6 +225,7 @@ private:
         analyzer::step_plan_builder sub {};
         sub.options().runtime_features() = options_.runtime_features();
         sub.options().query_size_limits() = options_.query_size_limits();
+        sub.options().enable_write_read_isolation() = options_.enable_write_read_isolation();
         return sub(std::move(graph));
     }
 };

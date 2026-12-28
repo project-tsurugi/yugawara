@@ -32,6 +32,14 @@ template<class T>
     return query_size_limits_;
 }
 
+bool& step_plan_builder_options::enable_write_read_isolation() noexcept {
+    return enable_write_read_isolation_;
+}
+
+bool step_plan_builder_options::enable_write_read_isolation() const noexcept {
+    return enable_write_read_isolation_;
+}
+
 void step_plan_builder_options::add(::takatori::relation::intermediate::join const& expr, join_info info) {
     if (auto [it, success] = join_hints_.emplace(std::addressof(expr), info); !success) {
         (void) it;

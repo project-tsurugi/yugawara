@@ -1131,6 +1131,46 @@ TEST_F(compiler_test, graph_insert_self_reference) {
     dump(result);
 }
 
+TEST_F(compiler_test, graph_insert_self_reference_disabled) {
+    /*
+     * scan(T0) - write{insert}(T0)
+     */
+    relation::graph_type r;
+    auto c0 = bindings.stream_variable("c0");
+    auto c1 = bindings.stream_variable("c1");
+    auto&& in = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { bindings(t0c0), c0 },
+                    { bindings(t0c1), c1 },
+            },
+    });
+    auto&& out = r.insert(relation::write {
+            relation::write_kind::insert,
+            bindings(*i0),
+            {
+                    { c1, bindings(t0c0) },
+            },
+            {
+                    { c1, bindings(t0c0) },
+                    { c0, bindings(t0c1) },
+            },
+    });
+    in.output() >> out.input();
+
+    auto opts = options();
+    EXPECT_TRUE(opts.enable_write_read_isolation());
+    opts.enable_write_read_isolation() = false;
+    auto result = compiler()(opts, std::move(r));
+    ASSERT_TRUE(result);
+
+    // the plan is not changed
+    auto&& c = downcast<statement::execute>(result.statement());
+    ASSERT_EQ(c.execution_plan().size(), 1);
+
+    dump(result);
+}
+
 TEST_F(compiler_test, graph_update) {
     // NOTE: without the primary key, the write is isolated by an extra exchange (see collect_exchange_steps())
     auto primary = storages->add_index({
