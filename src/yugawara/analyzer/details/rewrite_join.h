@@ -14,6 +14,8 @@ namespace yugawara::analyzer::details {
  * @details This only rewrites `join_relation` without any key pairs nor endpoint conditions,
  *      and will retain `scan` with bounds or `find`.
  *      This never rewrite `join_relation` into `join_{scan,find}`.
+ *      This also retains the join if the search keys of the best index do not depend on the opposite input,
+ *      because it reads the same rows for each row of the opposite input.
  * @attention The graph must not contain the `filter` operators whose condition is just `TRUE`
  *      (see remove_redundant_conditions()), because this treats them as the regular `filter` operators,
  *      and then they prevent rewriting the joins which require their right input to be `scan` directly

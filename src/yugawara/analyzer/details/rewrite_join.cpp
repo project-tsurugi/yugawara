@@ -24,6 +24,7 @@
 #include <yugawara/storage/provider.h>
 
 #include "boolean_constants.h"
+#include "collect_stream_variables.h"
 #include "index_candidate.h"
 #include "scan_key_collector.h"
 #include "remove_orphaned_elements.h"
@@ -108,7 +109,12 @@ private:
         // NOTE: we estimate the both inputs, and then rewrite only one of them (see is_better())
         process_right(expr, right_collector, saved);
         process_left(expr, left_collector, saved);
-        if (saved) {
+        // NOTE: if the search keys are same for every row of the opposite input (e.g. "R.x < 100" or "R.x = 1"),
+        // the index join would read the same rows again and again, so that we leave the join as is.
+        // The later passes will read them only once (see rewrite_scan()),
+        // and join them by the other methods (see collect_join_keys()).
+        // We test it after choosing the best one, to avoid falling back to the index of the other input
+        if (saved && depends_on_opposite(saved->access.terms)) {
             auto condition = apply_result(expr, *saved);
             merge_filters(std::move(condition), saved->filters);
         }
@@ -238,8 +244,6 @@ private:
         auto access = estimate_index(collector, index, index_estimator_);
         if (access.terms.empty()) {
             // index based join must have at least one term
-            // NOTE: the terms may only consist of constants (e.g. "R.x = 1"),
-            // then the index access is just same for every left row, but it is still valid
             return {};
         }
         if (access.kind != index_candidate::access_kind::find
@@ -253,6 +257,23 @@ private:
                 std::move(access),
                 { filters.begin(), filters.end() },
         };
+    }
+
+    /**
+     * @brief returns whether any of the terms depends on the opposite input of the join.
+     * @details The factors never refer the columns of the target scan (see search_key_term_builder),
+     *      so that the stream variables in them always come from the opposite input.
+     */
+    static bool depends_on_opposite(sequence_view<scan_key_collector::term* const> terms) {
+        bool found = false;
+        for (auto* term : terms) {
+            for (auto&& factor : { term->equivalent_factor(), term->lower_factor(), term->upper_factor() }) {
+                if (factor) {
+                    collect_stream_variables(*factor, [&](auto&&) { found = true; });
+                }
+            }
+        }
+        return found;
     }
 
     static relation::expression::input_port_type& input(relation::intermediate::join& expr, join_side side) {
