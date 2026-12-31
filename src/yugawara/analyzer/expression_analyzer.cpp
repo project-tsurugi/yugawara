@@ -39,6 +39,7 @@
 #include <yugawara/extension/scalar/subquery.h>
 #include <yugawara/extension/scalar/exists.h>
 #include <yugawara/extension/scalar/quantified_compare.h>
+#include <yugawara/extension/relation/fence.h>
 #include <yugawara/extension/relation/subquery.h>
 
 #include <yugawara/binding/extract.h>
@@ -1407,6 +1408,17 @@ public:
         return true;
     }
 
+    bool operator()(relation::intermediate::escape const& expr) {
+        for (auto&& mapping : expr.mappings()) { // NOLINT(readability-use-anyofallof) w/ side effects
+            auto&& source = resolve_stream_column(mapping.source());
+            if (is_unresolved_or_error(source)) {
+                return false;
+            }
+            ana_.variables().bind(mapping.destination(), source, true);
+        }
+        return true;
+    }
+
     [[nodiscard]] bool is_resolved(extension::relation::subquery const& expr) const {
         auto&& mappings = expr.mappings();
         return !mappings.empty() && std::all_of(mappings.begin(), mappings.end(), [&](auto&& mapping) {
@@ -1418,6 +1430,9 @@ public:
         switch (expr.extension_id()) {
             case extension::relation::subquery::extension_tag:
                 return operator()(unsafe_downcast<extension::relation::subquery>(expr));
+            case extension::relation::fence::extension_tag:
+                // just passes through the input rows
+                return true;
             default:
                 throw_exception(std::domain_error(string_builder {}
                         << "unknown relation expression extension: "

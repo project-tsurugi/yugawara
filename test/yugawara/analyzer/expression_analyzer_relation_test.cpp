@@ -27,6 +27,7 @@
 #include <takatori/relation/identify.h>
 #include <takatori/relation/intermediate/aggregate.h>
 #include <takatori/relation/intermediate/distinct.h>
+#include <takatori/relation/intermediate/escape.h>
 #include <takatori/relation/intermediate/limit.h>
 #include <takatori/relation/intermediate/union.h>
 #include <takatori/relation/intermediate/intersection.h>
@@ -51,6 +52,7 @@
 #include <yugawara/binding/factory.h>
 #include <yugawara/binding/external_relation_info.h>
 #include <yugawara/extension/type/error.h>
+#include <yugawara/extension/relation/fence.h>
 #include <yugawara/extension/relation/subquery.h>
 
 #include <yugawara/storage/table.h>
@@ -869,6 +871,26 @@ TEST_F(expression_analyzer_relation_test, difference) {
     EXPECT_TRUE(ok());
 }
 
+TEST_F(expression_analyzer_relation_test, escape) {
+    auto i0 = bindings.stream_variable("i0");
+    auto i1 = bindings.stream_variable("i1");
+    auto o0 = bindings.stream_variable("o0");
+    auto o1 = bindings.stream_variable("o1");
+    analyzer.variables().bind(i0, t::int4 {});
+    analyzer.variables().bind(i1, t::int8 {});
+
+    r::intermediate::escape expr {
+            { i0, o0, },
+            { i1, o1, },
+    };
+    auto b = analyzer.resolve(expr, true, false, repo);
+    ASSERT_TRUE(b) << *this;
+    EXPECT_TRUE(ok());
+
+    EXPECT_EQ(type(o0), t::int4());
+    EXPECT_EQ(type(o1), t::int8());
+}
+
 TEST_F(expression_analyzer_relation_test, extension_subquery) {
     auto i0 = bindings.stream_variable("i0");
     auto i1 = bindings.stream_variable("i1");
@@ -936,6 +958,13 @@ TEST_F(expression_analyzer_relation_test, extension_subquery_shared) {
     EXPECT_EQ(type(i0), t::int4());
     EXPECT_EQ(type(o0), t::int4());
     EXPECT_EQ(type(o1), t::int4());
+}
+
+TEST_F(expression_analyzer_relation_test, extension_fence) {
+    extension::relation::fence expr { 1, 0 };
+    auto b = analyzer.resolve(expr, true, false, repo);
+    ASSERT_TRUE(b) << *this;
+    EXPECT_TRUE(ok());
 }
 
 TEST_F(expression_analyzer_relation_test, emit) {
