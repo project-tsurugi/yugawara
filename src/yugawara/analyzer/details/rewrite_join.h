@@ -17,6 +17,8 @@ namespace yugawara::analyzer::details {
  *      This never rewrite `join_relation` into `join_{scan,find}`.
  *      This also retains the join if the search keys of the best index do not depend on the opposite input,
  *      because it reads the same rows for each row of the opposite input.
+ *      However, if such an index provides at most one row, this reads that input first and tries to use
+ *      the best index of the opposite input.
  * @attention The graph must not contain the `filter` operators whose condition is just `TRUE`
  *      (see remove_redundant_conditions()), because this treats them as the regular `filter` operators,
  *      and then they prevent rewriting the joins which require their right input to be `scan` directly

@@ -119,19 +119,50 @@ private:
         // NOTE: the collectors and the candidate are only valid while processing the current join
         scan_key_collector right_collector { type_checker() };
         scan_key_collector left_collector { type_checker() };
-        std::optional<candidate> saved {};
-        // NOTE: we estimate the both inputs, and then rewrite only one of them (see is_better())
-        process_right(expr, right_collector, saved);
-        process_left(expr, left_collector, saved);
+        // NOTE: we estimate both inputs, and then rewrite only one of them (see select_input())
+        std::optional<candidate> right {};
+        std::optional<candidate> left {};
+        process_right(expr, right_collector, right);
+        process_left(expr, left_collector, left);
+        auto&& saved = select_input(expr, left, right);
         // NOTE: if the search keys are same for every row of the opposite input (e.g. "R.x < 100" or "R.x = 1"),
         // the index join would read the same rows again and again, so that we leave the join as is.
         // The later passes will read them only once (see rewrite_scan()),
         // and join them by the other methods (see collect_join_keys()).
-        // We test it after choosing the best one, to avoid falling back to the index of the other input
+        // We test it after choosing the best one, to avoid falling back to the index of the other input,
+        // because we cannot be sure that the best input is small enough to read it first
         if (saved && depends_on_opposite(saved->access.terms)) {
             auto condition = apply_result(expr, *saved);
             merge_filters(std::move(condition), saved->filters);
         }
+    }
+
+    /**
+     * @brief selects the join input to rewrite as an index access.
+     * @param expr the target join
+     * @param left the best candidate of the left input, or empty if there are no available indices
+     * @param right the best candidate of the right input, or empty if there are no available indices
+     * @return the candidate to use, or empty if the join should not use any indices
+     */
+    std::optional<candidate>& select_input(
+            relation::intermediate::join const& expr,
+            std::optional<candidate>& left,
+            std::optional<candidate>& right) const {
+        // NOTE: if either input is estimated to provide at most one row only by constants (e.g. "R.pk = 1"),
+        // we read that input first, and then search the index of the opposite input just once.
+        // If both inputs are so, the order of the tests does not matter, because the join will be left as is
+        if (left && is_constant_row(*left)) {
+            return right;
+        }
+        if (right && is_constant_row(*right)) {
+            return left;
+        }
+        if (!left) {
+            return right;
+        }
+        // NOTE: if the scores are same, is_better() returns false and then we prefer the right input,
+        // which does not swap the join inputs
+        return is_better(expr, right, *left) ? left : right;
     }
 
     [[nodiscard]] optional_ptr<search_key_type_checker> type_checker() noexcept {
@@ -190,7 +221,7 @@ private:
      * @param expr the target join
      * @param side the join input to estimate
      * @param collector the collector for the join input
-     * @param saved the best candidate so far, which will be replaced if better one is found
+     * @param saved the best candidate of the join input so far, which will be replaced if better one is found
      */
     void process_input(
             relation::intermediate::join& expr,
@@ -297,6 +328,13 @@ private:
         return found;
     }
 
+    /**
+     * @brief returns whether the candidate is estimated to provide at most one row only by constants.
+     */
+    static bool is_constant_row(candidate const& target) {
+        return is_single_row(target.access) && !depends_on_opposite(target.access.terms);
+    }
+
     static relation::expression::input_port_type& input(relation::intermediate::join& expr, join_side side) {
         return side == join_side::left ? expr.left() : expr.right();
     }
@@ -326,8 +364,8 @@ private:
             case candidate_comparison::worse: return false;
             case candidate_comparison::equivalent: break;
         }
-        // if the scores are same, we prefer the right input, which does not swap the join inputs
-        return saved->side == join_side::left && current.side == join_side::right;
+        // if the scores are same, we prefer the constant row, because it enables reading the input first
+        return is_constant_row(current) && !is_constant_row(*saved);
     }
 
     expression_ref apply_result(relation::intermediate::join& expr, candidate& saved) {

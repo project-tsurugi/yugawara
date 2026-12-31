@@ -1768,6 +1768,127 @@ TEST_F(rewrite_join_test, join_find_constant_key) {
     EXPECT_EQ(filter.condition(), compare(varref(cr1), constant(1)));
 }
 
+TEST_F(rewrite_join_test, single_row_first) {
+    // SELECT * FROM T0 JOIN T1 ON T0.C0 = T1.C0 WHERE T1.C1 = 1
+    // read T1 first, because T1.C1 is unique, whether it is the right or the left input
+    storages.add_index(storage::index { t0, "x0", { t0->columns()[0] } });
+    storages.add_index(storage::index {
+            t1, "x1", { t1->columns()[1] }, {},
+            { storage::index_feature::find, storage::index_feature::scan, storage::index_feature::unique },
+    });
+    for (bool single_is_right : { true, false }) {
+        for (bool index_scan : { false, true }) {
+            relation::graph_type r;
+            auto c0 = bindings.stream_variable("c0");
+            auto&& in0 = r.insert(relation::scan {
+                    bindings(*i0),
+                    {
+                            { bindings(t0c0), c0 },
+                    },
+            });
+            auto k0 = bindings.stream_variable("k0");
+            auto k1 = bindings.stream_variable("k1");
+            auto&& in1 = r.insert(relation::scan {
+                    bindings(*i1),
+                    {
+                            { bindings(t1c0), k0 },
+                            { bindings(t1c1), k1 },
+                    },
+            });
+            auto&& filter = r.insert(relation::filter {
+                    compare(varref(k1), constant(1)),
+            });
+            auto&& join = r.insert(relation::intermediate::join {
+                    relation::join_kind::inner,
+                    compare(varref(c0), varref(k0), index_scan ? comparison_operator::less : comparison_operator::equal),
+            });
+            auto&& out = r.insert(relation::emit { c0 });
+            in1.output() >> filter.input();
+            in0.output() >> (single_is_right ? join.left() : join.right());
+            filter.output() >> (single_is_right ? join.right() : join.left());
+            join.output() >> out.input();
+
+            apply(r);
+
+            ASSERT_EQ(r.size(), 4);
+            ASSERT_TRUE(r.contains(in1));
+            ASSERT_TRUE(r.contains(filter));
+            EXPECT_EQ(filter.condition(), compare(varref(k1), constant(1)));
+            if (index_scan) {
+                auto&& result = next<relation::join_scan>(filter.output());
+                EXPECT_EQ(result.operator_kind(), relation::join_kind::inner);
+                ASSERT_EQ(result.upper().keys().size(), 1);
+                EXPECT_EQ(result.upper().keys()[0].variable(), bindings(t0c0));
+                EXPECT_EQ(result.upper().keys()[0].value(), varref(k0));
+                EXPECT_GT(result.output(), out.input());
+            } else {
+                auto&& result = next<relation::join_find>(filter.output());
+                EXPECT_EQ(result.operator_kind(), relation::join_kind::inner);
+                ASSERT_EQ(result.keys().size(), 1);
+                EXPECT_EQ(result.keys()[0].variable(), bindings(t0c0));
+                EXPECT_EQ(result.keys()[0].value(), varref(k0));
+                EXPECT_GT(result.output(), out.input());
+            }
+        }
+    }
+}
+
+TEST_F(rewrite_join_test, single_row_first_unavailable) {
+    // SELECT * FROM T0 {JOIN, LEFT JOIN, ...} T1 ON T0.C0 = T1.C0 AND T1.C1 = 1
+    storages.add_index(storage::index {
+            t1, "x1", { t1->columns()[1] }, {},
+            { storage::index_feature::find, storage::index_feature::scan, storage::index_feature::unique },
+    });
+    for (auto kind : {
+            relation::join_kind::inner,
+            relation::join_kind::left_outer,
+            relation::join_kind::semi,
+            relation::join_kind::anti,
+    }) {
+        if (kind == relation::join_kind::inner) {
+            // there are no available indices for the left input
+            storages.remove_index("x0");
+        } else {
+            // the left input must be read first even if there is an available index
+            storages.add_index(storage::index { t0, "x0", { t0->columns()[0] } }, true);
+        }
+        relation::graph_type r;
+        auto cl0 = bindings.stream_variable("cl0");
+        auto&& inl = r.insert(relation::scan {
+                bindings(*i0),
+                {
+                        { bindings(t0c0), cl0 },
+                },
+        });
+        auto cr0 = bindings.stream_variable("cr0");
+        auto cr1 = bindings.stream_variable("cr1");
+        auto&& inr = r.insert(relation::scan {
+                bindings(*i1),
+                {
+                        { bindings(t1c0), cr0 },
+                        { bindings(t1c1), cr1 },
+                },
+        });
+        auto condition = land(compare(cl0, cr0), compare(varref(cr1), constant(1)));
+        auto&& join = r.insert(relation::intermediate::join {
+                kind,
+                ::takatori::util::clone_unique(condition),
+        });
+        auto&& out = r.insert(relation::emit { cl0 });
+        inl.output() >> join.left();
+        inr.output() >> join.right();
+        join.output() >> out.input();
+
+        apply(r);
+
+        ASSERT_EQ(r.size(), 4) << kind;
+        auto&& result = next<relation::intermediate::join>(out.input());
+        EXPECT_GT(inl.output(), result.left()) << kind;
+        EXPECT_GT(inr.output(), result.right()) << kind;
+        EXPECT_EQ(result.condition(), condition) << kind;
+    }
+}
+
 TEST_F(rewrite_join_test, join_scan_suppressed) {
     relation::graph_type r;
     auto cl0 = bindings.stream_variable("cl0");
