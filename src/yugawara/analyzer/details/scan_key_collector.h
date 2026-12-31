@@ -81,6 +81,14 @@ public:
 
     [[nodiscard]] ::takatori::util::optional_ptr<term> find(storage::column const& column);
 
+    /**
+     * @brief returns the range term of the column.
+     * @param column the target column
+     * @return the range term, even if the column also has equivalent terms
+     * @return empty if there are no range terms
+     */
+    [[nodiscard]] ::takatori::util::optional_ptr<term> find_range(storage::column const& column);
+
     [[nodiscard]] ::takatori::util::sequence_view<column_ref const> referring() const;
 
 private:

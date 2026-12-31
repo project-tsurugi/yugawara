@@ -443,4 +443,62 @@ TEST_F(search_key_term_builder_test, independent) {
     ASSERT_EQ(t0->equivalent_factor(), varref(v1));
 }
 
+TEST_F(search_key_term_builder_test, equal_and_range) {
+    // the equivalent term must be available even if there are range terms of the same key, in any order
+    for (bool equal_first : { true, false }) {
+        auto k0 = bindings.stream_variable("k0");
+        auto v1 = bindings.stream_variable("v1");
+        auto equal = compare(k0, v1);
+        auto range = compare(varref(k0), constant(100), comparison_operator::less);
+        relation::filter r {
+                equal_first ? land(std::move(equal), std::move(range)) : land(std::move(range), std::move(equal)),
+        };
+
+        search_key_term_builder b {};
+        b.add_key(k0);
+        b.add_predicate(r.ownership_condition());
+
+        auto t0 = b.find(k0);
+        ASSERT_TRUE(t0);
+        ASSERT_TRUE(t0->equivalent());
+        EXPECT_EQ(t0->equivalent_factor(), varref(v1));
+
+        auto t1 = b.find_range(k0);
+        ASSERT_TRUE(t1);
+        EXPECT_EQ(t1->upper_factor(), constant(100));
+
+        // the range term is still in the condition
+        auto p0 = t0->purge_equivalent_factor();
+        EXPECT_EQ(*p0, varref(v1));
+        auto rest = compare(varref(k0), constant(100), comparison_operator::less);
+        if (equal_first) {
+            EXPECT_EQ(r.condition(), land(boolean(true), std::move(rest)));
+        } else {
+            EXPECT_EQ(r.condition(), land(std::move(rest), boolean(true)));
+        }
+    }
+}
+
+TEST_F(search_key_term_builder_test, find_range) {
+    auto k0 = bindings.stream_variable("k0");
+    auto k1 = bindings.stream_variable("k1");
+    auto k2 = bindings.stream_variable("k2");
+    relation::filter r {
+            land(
+                    compare(varref(k0), constant(1)),
+                    compare(varref(k1), constant(100), comparison_operator::less)),
+    };
+
+    search_key_term_builder b {};
+    b.add_key(k0);
+    b.add_key(k1);
+    b.add_key(k2);
+    b.add_predicate(r.ownership_condition());
+
+    EXPECT_FALSE(b.find_range(k0)); // only equivalent
+    ASSERT_TRUE(b.find_range(k1));
+    EXPECT_EQ(b.find_range(k1)->upper_factor(), constant(100));
+    EXPECT_FALSE(b.find_range(k2)); // no terms
+}
+
 } // namespace yugawara::analyzer::details

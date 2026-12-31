@@ -157,6 +157,13 @@ takatori::util::optional_ptr<scan_key_collector::term> scan_key_collector::find(
     return {};
 }
 
+takatori::util::optional_ptr<scan_key_collector::term> scan_key_collector::find_range(storage::column const& column) {
+    if (auto it = column_map_.find(std::addressof(column)); it != column_map_.end()) {
+        return term_builder_.find_range(it->second);
+    }
+    return {};
+}
+
 sequence_view<scan_key_collector::column_ref const> scan_key_collector::referring() const {
     return referring_;
 }

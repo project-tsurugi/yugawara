@@ -1,7 +1,10 @@
 #include <yugawara/analyzer/details/rewrite_join.h>
 
 #include <algorithm>
+#include <functional>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -14,6 +17,7 @@
 #include <takatori/relation/intermediate/join.h>
 #include <takatori/relation/intermediate/distinct.h>
 
+#include <yugawara/binding/extract.h>
 #include <yugawara/binding/factory.h>
 #include <yugawara/extension/relation/fence.h>
 #include <yugawara/storage/configurable_provider.h>
@@ -1887,6 +1891,548 @@ TEST_F(rewrite_join_test, single_row_first_unavailable) {
         EXPECT_GT(inr.output(), result.right()) << kind;
         EXPECT_EQ(result.condition(), condition) << kind;
     }
+}
+
+TEST_F(rewrite_join_test, single_row_first_unselected_index) {
+    // SELECT * FROM T0 JOIN T1 ON T0.C0 = T1.C0 WHERE T1.C1 = 1
+    // T1 has at most one row by "x1", even if "x0" is better to search T1 by the join condition
+    auto xl = storages.add_index(storage::index { t0, "xl", { t0->columns()[0] } });
+    storages.add_index(storage::index {
+            t1, "x0", { t1->columns()[0] }, { t1->columns()[1] },
+            { storage::index_feature::find, storage::index_feature::scan, storage::index_feature::unique },
+    });
+    storages.add_index(storage::index {
+            t1, "x1", { t1->columns()[1] }, {},
+            { storage::index_feature::find, storage::index_feature::scan, storage::index_feature::unique },
+    });
+    relation::graph_type r;
+    auto cl0 = bindings.stream_variable("cl0");
+    auto&& inl = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { bindings(t0c0), cl0 },
+            },
+    });
+    auto cr0 = bindings.stream_variable("cr0");
+    auto cr1 = bindings.stream_variable("cr1");
+    auto&& inr = r.insert(relation::scan {
+            bindings(*i1),
+            {
+                    { bindings(t1c0), cr0 },
+                    { bindings(t1c1), cr1 },
+            },
+    });
+    auto&& filter = r.insert(relation::filter {
+            compare(varref(cr1), constant(1)),
+    });
+    auto&& join = r.insert(relation::intermediate::join {
+            relation::join_kind::inner,
+            compare(cl0, cr0),
+    });
+    auto&& out = r.insert(relation::emit { cl0 });
+    inl.output() >> join.left();
+    inr.output() >> filter.input();
+    filter.output() >> join.right();
+    join.output() >> out.input();
+
+    apply(r);
+
+    auto&& result = next<relation::join_find>(out.input());
+    EXPECT_GT(filter.output(), result.left());
+    EXPECT_EQ(result.source(), bindings(*xl));
+}
+
+TEST_F(rewrite_join_test, equivalent_and_range) {
+    // SELECT * FROM T0 JOIN T1 ON T0.C0 = T1.C0 WHERE T1.C0 < 100
+    relation::graph_type r;
+    auto cl0 = bindings.stream_variable("cl0");
+    auto&& inl = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { bindings(t0c0), cl0 },
+            },
+    });
+    auto cr0 = bindings.stream_variable("cr0");
+    auto&& inr = r.insert(relation::scan {
+            bindings(*i1),
+            {
+                    { bindings(t1c0), cr0 },
+            },
+    });
+    auto&& filter = r.insert(relation::filter {
+            compare(varref(cr0), constant(100), comparison_operator::less),
+    });
+    auto&& join = r.insert(relation::intermediate::join {
+            relation::join_kind::inner,
+            compare(cl0, cr0),
+    });
+    auto&& out = r.insert(relation::emit { cl0 });
+    inl.output() >> join.left();
+    inr.output() >> filter.input();
+    filter.output() >> join.right();
+    join.output() >> out.input();
+
+    storages.add_index(storage::index { t1, "x0", { t1->columns()[0] } });
+    apply(r);
+
+    // the equivalent condition must be used even if there is a range condition of the same column
+    ASSERT_EQ(r.size(), 3);
+    auto&& result = next<relation::join_find>(out.input());
+    EXPECT_GT(inl.output(), result.left());
+    ASSERT_EQ(result.keys().size(), 1);
+    EXPECT_EQ(result.keys()[0].variable(), bindings(t1c0));
+    EXPECT_EQ(result.keys()[0].value(), varref(cl0));
+    // the range condition is still evaluated
+    ASSERT_TRUE(result.condition());
+    EXPECT_EQ(*result.condition(), compare(varref(cr0), constant(100), comparison_operator::less));
+}
+
+TEST_F(rewrite_join_test, narrowed_input_first) {
+    // SELECT * FROM T0 JOIN T1 ON T0.C0 = T1.C0 WHERE {T0, T1}.C0 < 100
+    auto xl = storages.add_index(storage::index { t0, "xl", { t0->columns()[0] } });
+    auto xr = storages.add_index(storage::index { t1, "xr", { t1->columns()[0] } });
+    for (bool left_is_narrowed : { false, true }) {
+        relation::graph_type r;
+        auto cl0 = bindings.stream_variable("cl0");
+        auto&& inl = r.insert(relation::scan {
+                bindings(*i0),
+                {
+                        { bindings(t0c0), cl0 },
+                },
+        });
+        auto cr0 = bindings.stream_variable("cr0");
+        auto&& inr = r.insert(relation::scan {
+                bindings(*i1),
+                {
+                        { bindings(t1c0), cr0 },
+                },
+        });
+        auto&& filter = r.insert(relation::filter {
+                compare(varref(left_is_narrowed ? cl0 : cr0), constant(100), comparison_operator::less),
+        });
+        auto&& join = r.insert(relation::intermediate::join {
+                relation::join_kind::inner,
+                compare(cl0, cr0),
+        });
+        auto&& out = r.insert(relation::emit { cl0, cr0 });
+        (left_is_narrowed ? inl : inr).output() >> filter.input();
+        filter.output() >> (left_is_narrowed ? join.left() : join.right());
+        (left_is_narrowed ? inr : inl).output() >> (left_is_narrowed ? join.right() : join.left());
+        join.output() >> out.input();
+
+        apply(r);
+
+        // both indices are available to search by C0, and then we read the narrowed input first
+        auto&& result = next<relation::join_find>(out.input());
+        EXPECT_GT(filter.output(), result.left());
+        EXPECT_EQ(result.source(), left_is_narrowed ? bindings(*xr) : bindings(*xl));
+    }
+}
+
+TEST_F(rewrite_join_test, narrowed_input_first_unique) {
+    // SELECT * FROM T0 JOIN T1 ON T0.C0 = T1.C0 WHERE T1.C0 < 100
+    // T1.C0 is unique but T0.C0 is not, and then we still read T1 first instead of the whole T0
+    auto xl = storages.add_index(storage::index { t0, "xl", { t0->columns()[0], t0->columns()[1] } });
+    storages.add_index(storage::index {
+            t1, "xr", { t1->columns()[0] }, {},
+            { storage::index_feature::find, storage::index_feature::scan, storage::index_feature::unique },
+    });
+    for (bool narrowed_is_right : { true, false }) {
+        relation::graph_type r;
+        auto c0 = bindings.stream_variable("c0");
+        auto&& in0 = r.insert(relation::scan {
+                bindings(*i0),
+                {
+                        { bindings(t0c0), c0 },
+                },
+        });
+        auto k0 = bindings.stream_variable("k0");
+        auto&& in1 = r.insert(relation::scan {
+                bindings(*i1),
+                {
+                        { bindings(t1c0), k0 },
+                },
+        });
+        auto&& filter = r.insert(relation::filter {
+                compare(varref(k0), constant(100), comparison_operator::less),
+        });
+        auto&& join = r.insert(relation::intermediate::join {
+                relation::join_kind::inner,
+                compare(c0, k0),
+        });
+        auto&& out = r.insert(relation::emit { c0 });
+        in1.output() >> filter.input();
+        in0.output() >> (narrowed_is_right ? join.left() : join.right());
+        filter.output() >> (narrowed_is_right ? join.right() : join.left());
+        join.output() >> out.input();
+
+        apply(r);
+
+        auto&& result = next<relation::join_scan>(out.input());
+        EXPECT_GT(filter.output(), result.left());
+        EXPECT_EQ(result.source(), bindings(*xl));
+    }
+}
+
+TEST_F(rewrite_join_test, narrowed_input_first_outer) {
+    // SELECT * FROM T0 LEFT JOIN T1 ON T0.C0 = T1.C0 AND T1.C0 < 100
+    // the left input must be read first even if only the right input is narrowed
+    storages.add_index(storage::index { t0, "xl", { t0->columns()[0] } });
+    auto xr = storages.add_index(storage::index { t1, "xr", { t1->columns()[0] } });
+    relation::graph_type r;
+    auto cl0 = bindings.stream_variable("cl0");
+    auto&& inl = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { bindings(t0c0), cl0 },
+            },
+    });
+    auto cr0 = bindings.stream_variable("cr0");
+    auto&& inr = r.insert(relation::scan {
+            bindings(*i1),
+            {
+                    { bindings(t1c0), cr0 },
+            },
+    });
+    auto&& filter = r.insert(relation::filter {
+            compare(varref(cr0), constant(100), comparison_operator::less),
+    });
+    auto&& join = r.insert(relation::intermediate::join {
+            relation::join_kind::left_outer,
+            compare(cl0, cr0),
+    });
+    auto&& out = r.insert(relation::emit { cl0, cr0 });
+    inl.output() >> join.left();
+    inr.output() >> filter.input();
+    filter.output() >> join.right();
+    join.output() >> out.input();
+
+    apply(r);
+
+    auto&& result = next<relation::join_find>(out.input());
+    EXPECT_EQ(result.operator_kind(), relation::join_kind::left_outer);
+    EXPECT_GT(inl.output(), result.left());
+    EXPECT_EQ(result.source(), bindings(*xr));
+}
+
+TEST_F(rewrite_join_test, narrowed_both) {
+    // SELECT * FROM T0 JOIN T1 ON T0.C0 = T1.C0 WHERE T0.C0 < 100 AND T1.C0 < 100
+    // both inputs are narrowed, so that it does not affect the order of the inputs
+    storages.add_index(storage::index { t0, "xl", { t0->columns()[0] } });
+    auto xr = storages.add_index(storage::index { t1, "xr", { t1->columns()[0] } });
+    relation::graph_type r;
+    auto cl0 = bindings.stream_variable("cl0");
+    auto&& inl = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { bindings(t0c0), cl0 },
+            },
+    });
+    auto cr0 = bindings.stream_variable("cr0");
+    auto&& inr = r.insert(relation::scan {
+            bindings(*i1),
+            {
+                    { bindings(t1c0), cr0 },
+            },
+    });
+    auto&& fl = r.insert(relation::filter {
+            compare(varref(cl0), constant(100), comparison_operator::less),
+    });
+    auto&& fr = r.insert(relation::filter {
+            compare(varref(cr0), constant(100), comparison_operator::less),
+    });
+    auto&& join = r.insert(relation::intermediate::join {
+            relation::join_kind::inner,
+            compare(cl0, cr0),
+    });
+    auto&& out = r.insert(relation::emit { cl0 });
+    inl.output() >> fl.input();
+    inr.output() >> fr.input();
+    fl.output() >> join.left();
+    fr.output() >> join.right();
+    join.output() >> out.input();
+
+    apply(r);
+
+    auto&& result = next<relation::join_find>(out.input());
+    EXPECT_GT(fl.output(), result.left());
+    EXPECT_EQ(result.source(), bindings(*xr));
+}
+
+TEST_F(rewrite_join_test, narrowed_input_with_other_conditions) {
+    using ::takatori::util::clone_unique;
+    using index_feature = storage::index_feature;
+    using index_def = std::vector<std::size_t>;
+    using variable = descriptor::variable;
+    using filter_def = std::function<std::unique_ptr<scalar::expression>(variable const& c0, variable const& c1)>;
+    struct test_case {
+        char const* label;
+        std::vector<index_def> t0_indices; // unique
+        std::vector<index_def> t1_indices; // unique
+        filter_def t1_filter;
+        bool t0_first;
+    };
+    auto c0_range = [](variable const& c0, variable const&) -> std::unique_ptr<scalar::expression> {
+        return clone_unique(compare(varref(c0), constant(100), comparison_operator::less));
+    };
+    auto c0_range_c1_point = [](variable const& c0, variable const& c1) -> std::unique_ptr<scalar::expression> {
+        return clone_unique(land(
+                compare(varref(c0), constant(100), comparison_operator::less),
+                compare(varref(c1), constant(1))));
+    };
+    // SELECT * FROM T0 JOIN T1 ON T0.C0 = T1.C0 WHERE T0.C1 = 1 AND <t1_filter>
+    std::vector<test_case> const cases {
+            // T1.C0 is available to scan the range because T1.C1 is a constant
+            { "constant prefix", { index_def { 0 } }, { index_def { 1, 0 } }, c0_range_c1_point, false },
+            // T0 has at most one row, in any order of the indices
+            { "single row 1", { index_def { 0 }, index_def { 1 } }, { index_def { 0 } }, c0_range, true },
+            { "single row 2", { index_def { 1 }, index_def { 0 } }, { index_def { 0 } }, c0_range, true },
+            // T0.C0 is not available to search, and T0 may have two or more rows
+            { "no join key", { index_def { 1, 2 } }, { index_def { 0 } }, c0_range, true },
+    };
+    for (auto&& c : cases) {
+        for (bool t0_is_left : { true, false }) {
+            SCOPED_TRACE(std::string { c.label } + (t0_is_left ? " (T0, T1)" : " (T1, T0)"));
+            std::vector<std::string> names {};
+            auto add_indices = [&](std::shared_ptr<storage::table> const& table, std::vector<index_def> const& indices) {
+                for (auto&& columns : indices) {
+                    auto&& name = names.emplace_back("x" + std::to_string(names.size()));
+                    std::vector<storage::index::key> keys {};
+                    for (auto position : columns) {
+                        keys.emplace_back(table->columns()[position]);
+                    }
+                    storages.add_index(storage::index {
+                            table, name, std::move(keys), {},
+                            { index_feature::find, index_feature::scan, index_feature::unique },
+                    });
+                }
+            };
+            add_indices(t0, c.t0_indices);
+            add_indices(t1, c.t1_indices);
+
+            relation::graph_type r;
+            auto c0 = bindings.stream_variable("c0");
+            auto c1 = bindings.stream_variable("c1");
+            auto&& in0 = r.insert(relation::scan {
+                    bindings(*i0),
+                    {
+                            { bindings(t0c0), c0 },
+                            { bindings(t0c1), c1 },
+                    },
+            });
+            auto k0 = bindings.stream_variable("k0");
+            auto k1 = bindings.stream_variable("k1");
+            auto&& in1 = r.insert(relation::scan {
+                    bindings(*i1),
+                    {
+                            { bindings(t1c0), k0 },
+                            { bindings(t1c1), k1 },
+                    },
+            });
+            auto&& f0 = r.insert(relation::filter { compare(varref(c1), constant(1)) });
+            auto&& f1 = r.insert(relation::filter { c.t1_filter(k0, k1) });
+            auto&& join = r.insert(relation::intermediate::join {
+                    relation::join_kind::inner,
+                    compare(c0, k0),
+            });
+            auto&& out = r.insert(relation::emit { c0, k0 });
+            in0.output() >> f0.input();
+            in1.output() >> f1.input();
+            f0.output() >> (t0_is_left ? join.left() : join.right());
+            f1.output() >> (t0_is_left ? join.right() : join.left());
+            join.output() >> out.input();
+
+            apply(r);
+
+            ASSERT_TRUE(out.input().opposite());
+            auto&& result = out.input().opposite()->owner();
+            ASSERT_EQ(result.kind(), relation::join_find::tag);
+            auto&& find = ::takatori::util::unsafe_downcast<relation::join_find>(result);
+            // uses the index of the opposite input
+            EXPECT_EQ(binding::extract<storage::index>(find.source()).table(), c.t0_first ? *t1 : *t0);
+
+            for (auto&& name : names) {
+                storages.remove_index(name);
+            }
+        }
+    }
+}
+
+TEST_F(rewrite_join_test, narrowed_by_opposite) {
+    // SELECT * FROM T0 JOIN T1 ON T0.C0 = T1.C0 AND T1.C0 < T0.C1
+    // the range is not available without T0, so that this does not affect the order of the inputs
+    storages.add_index(storage::index { t0, "xl", { t0->columns()[0] } });
+    auto xr = storages.add_index(storage::index { t1, "xr", { t1->columns()[0] } });
+    relation::graph_type r;
+    auto cl0 = bindings.stream_variable("cl0");
+    auto cl1 = bindings.stream_variable("cl1");
+    auto&& inl = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { bindings(t0c0), cl0 },
+                    { bindings(t0c1), cl1 },
+            },
+    });
+    auto cr0 = bindings.stream_variable("cr0");
+    auto&& inr = r.insert(relation::scan {
+            bindings(*i1),
+            {
+                    { bindings(t1c0), cr0 },
+            },
+    });
+    auto&& join = r.insert(relation::intermediate::join {
+            relation::join_kind::inner,
+            land(
+                    compare(cl0, cr0),
+                    compare(cr0, cl1, comparison_operator::less)),
+    });
+    auto&& out = r.insert(relation::emit { cl0 });
+    inl.output() >> join.left();
+    inr.output() >> join.right();
+    join.output() >> out.input();
+
+    apply(r);
+
+    auto&& result = next<relation::join_find>(out.input());
+    EXPECT_GT(inl.output(), result.left());
+    EXPECT_EQ(result.source(), bindings(*xr));
+}
+
+TEST_F(rewrite_join_test, narrowed_by_itself_and_opposite) {
+    // SELECT * FROM T0 JOIN T1 ON T0.C0 = T1.C0 AND T1.C0 < T0.C1 WHERE T1.C0 < 100
+    // T1 is narrowed by its own range, even if there is another range with T0
+    auto xl = storages.add_index(storage::index { t0, "xl", { t0->columns()[0] } });
+    storages.add_index(storage::index { t1, "xr", { t1->columns()[0] } });
+    for (bool own_is_first : { true, false }) {
+        relation::graph_type r;
+        auto cl0 = bindings.stream_variable("cl0");
+        auto cl1 = bindings.stream_variable("cl1");
+        auto&& inl = r.insert(relation::scan {
+                bindings(*i0),
+                {
+                        { bindings(t0c0), cl0 },
+                        { bindings(t0c1), cl1 },
+                },
+        });
+        auto cr0 = bindings.stream_variable("cr0");
+        auto&& inr = r.insert(relation::scan {
+                bindings(*i1),
+                {
+                        { bindings(t1c0), cr0 },
+                },
+        });
+        auto own = compare(varref(cr0), constant(100), comparison_operator::less);
+        auto opposite = compare(cr0, cl1, comparison_operator::less);
+        auto&& filter = r.insert(relation::filter { ::takatori::util::clone_unique(own) });
+        auto&& join = r.insert(relation::intermediate::join {
+                relation::join_kind::inner,
+                own_is_first
+                        ? land(compare(cl0, cr0), std::move(opposite))
+                        : land(std::move(opposite), compare(cl0, cr0)),
+        });
+        auto&& out = r.insert(relation::emit { cl0 });
+        inl.output() >> join.left();
+        inr.output() >> filter.input();
+        filter.output() >> join.right();
+        join.output() >> out.input();
+
+        apply(r);
+
+        auto&& result = next<relation::join_find>(out.input());
+        EXPECT_GT(filter.output(), result.left());
+        EXPECT_EQ(result.source(), bindings(*xl));
+    }
+}
+
+TEST_F(rewrite_join_test, narrowed_on_unselected_index) {
+    // SELECT * FROM T0 JOIN T1 ON T0.C0 = T1.C0 AND T0.C1 = T1.C1 WHERE T1.C0 < 100
+    // the best index of T1 is on C1, but T1 is still narrowed by the range on C0
+    auto xl = storages.add_index(storage::index { t0, "xl", { t0->columns()[0], t0->columns()[1] } });
+    storages.add_index(storage::index { t1, "xr0", { t1->columns()[0], t1->columns()[2] } });
+    storages.add_index(storage::index {
+            t1, "xr1", { t1->columns()[1] }, {},
+            { storage::index_feature::find, storage::index_feature::scan, storage::index_feature::unique },
+    });
+    relation::graph_type r;
+    auto cl0 = bindings.stream_variable("cl0");
+    auto cl1 = bindings.stream_variable("cl1");
+    auto&& inl = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { bindings(t0c0), cl0 },
+                    { bindings(t0c1), cl1 },
+            },
+    });
+    auto cr0 = bindings.stream_variable("cr0");
+    auto cr1 = bindings.stream_variable("cr1");
+    auto&& inr = r.insert(relation::scan {
+            bindings(*i1),
+            {
+                    { bindings(t1c0), cr0 },
+                    { bindings(t1c1), cr1 },
+            },
+    });
+    auto&& filter = r.insert(relation::filter {
+            compare(varref(cr0), constant(100), comparison_operator::less),
+    });
+    auto&& join = r.insert(relation::intermediate::join {
+            relation::join_kind::inner,
+            land(compare(cl0, cr0), compare(cl1, cr1)),
+    });
+    auto&& out = r.insert(relation::emit { cl0 });
+    inl.output() >> join.left();
+    inr.output() >> filter.input();
+    filter.output() >> join.right();
+    join.output() >> out.input();
+
+    apply(r);
+
+    auto&& result = next<relation::join_find>(out.input());
+    EXPECT_GT(filter.output(), result.left());
+    EXPECT_EQ(result.source(), bindings(*xl));
+}
+
+TEST_F(rewrite_join_test, narrowed_by_other_column) {
+    // SELECT * FROM T0 JOIN T1 ON T0.C0 = T1.C0 WHERE T1.C1 < 100
+    // the range is not on the column to join, so that this does not affect the order of the inputs
+    storages.add_index(storage::index { t0, "xl", { t0->columns()[0] } });
+    auto xr = storages.add_index(storage::index { t1, "xr", { t1->columns()[0] }, { t1->columns()[1] } });
+    storages.add_index(storage::index { t1, "xs", { t1->columns()[1] }, { t1->columns()[0] } });
+    relation::graph_type r;
+    auto cl0 = bindings.stream_variable("cl0");
+    auto&& inl = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { bindings(t0c0), cl0 },
+            },
+    });
+    auto cr0 = bindings.stream_variable("cr0");
+    auto cr1 = bindings.stream_variable("cr1");
+    auto&& inr = r.insert(relation::scan {
+            bindings(*i1),
+            {
+                    { bindings(t1c0), cr0 },
+                    { bindings(t1c1), cr1 },
+            },
+    });
+    auto&& filter = r.insert(relation::filter {
+            compare(varref(cr1), constant(100), comparison_operator::less),
+    });
+    auto&& join = r.insert(relation::intermediate::join {
+            relation::join_kind::inner,
+            compare(cl0, cr0),
+    });
+    auto&& out = r.insert(relation::emit { cl0 });
+    inl.output() >> join.left();
+    inr.output() >> filter.input();
+    filter.output() >> join.right();
+    join.output() >> out.input();
+
+    apply(r);
+
+    auto&& result = next<relation::join_find>(out.input());
+    EXPECT_GT(inl.output(), result.left());
+    EXPECT_EQ(result.source(), bindings(*xr));
 }
 
 TEST_F(rewrite_join_test, join_scan_suppressed) {

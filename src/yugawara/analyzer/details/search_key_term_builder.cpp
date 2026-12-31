@@ -1,5 +1,6 @@
 #include "search_key_term_builder.h"
 
+#include <algorithm>
 #include <utility>
 
 #include <takatori/scalar/dispatch.h>
@@ -175,13 +176,23 @@ bool search_key_term_builder::empty() const noexcept {
 }
 
 optional_ptr<search_key_term> search_key_term_builder::find(descriptor::variable const& key) {
-    if (!factors_.empty()) {
-        build_terms();
+    // NOTE: the key may have both equivalent and range terms (e.g. "k = 1 AND k < 10").
+    // In that case, the equivalent term is always better because it reads a subset of the range
+    auto [begin, end] = search(key);
+    if (begin == end) {
+        return {};
     }
-    if (auto it = terms_.find(key); it != terms_.end()) {
-        return it->second;
+    auto it = std::find_if(begin, end, [](auto&& entry) { return entry.second.equivalent(); });
+    return it != end ? it->second : begin->second;
+}
+
+optional_ptr<search_key_term> search_key_term_builder::find_range(descriptor::variable const& key) {
+    auto [begin, end] = search(key);
+    auto it = std::find_if(begin, end, [](auto&& entry) { return !entry.second.equivalent(); });
+    if (it == end) {
+        return {};
     }
-    return {};
+    return it->second;
 }
 
 std::pair<term_map::iterator, term_map::iterator> search_key_term_builder::search(descriptor::variable const& key) {

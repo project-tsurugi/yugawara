@@ -220,6 +220,48 @@ TEST_F(rewrite_scan_test, range) {
     EXPECT_EQ(result.upper().keys()[0].value(), constant(100));
 }
 
+TEST_F(rewrite_scan_test, equivalent_and_range) {
+    // SELECT * FROM T0 WHERE C0 = 1 AND C0 < 100 AND C1 = 2
+    relation::graph_type r;
+    auto c0 = bindings.stream_variable("c0");
+    auto c1 = bindings.stream_variable("c1");
+    auto&& in = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { bindings(t0c0), c0 },
+                    { bindings(t0c1), c1 },
+            },
+    });
+    auto&& f0 = r.insert(relation::filter {
+            compare(varref(c0), constant(1)),
+    });
+    auto&& f1 = r.insert(relation::filter {
+            compare(varref(c0), constant(100), comparison_operator::less),
+    });
+    auto&& f2 = r.insert(relation::filter {
+            compare(varref(c1), constant(2)),
+    });
+    auto&& out = r.insert(relation::emit { c0 });
+    in.output() >> f0.input();
+    f0.output() >> f1.input();
+    f1.output() >> f2.input();
+    f2.output() >> out.input();
+
+    auto x0 = storages.add_index(storage::index { t0, "x0", { t0->columns()[0], t0->columns()[1] } });
+    apply(r);
+
+    // the range condition does not prevent using the equivalent conditions
+    auto&& result = next<relation::find>(f0.input());
+    EXPECT_EQ(result.source(), bindings(*x0));
+    ASSERT_EQ(result.keys().size(), 2);
+    EXPECT_EQ(result.keys()[0].variable(), bindings(t0c0));
+    EXPECT_EQ(result.keys()[0].value(), constant(1));
+    EXPECT_EQ(result.keys()[1].variable(), bindings(t0c1));
+    EXPECT_EQ(result.keys()[1].value(), constant(2));
+    // and it is still evaluated
+    EXPECT_EQ(f1.condition(), compare(varref(c0), constant(100), comparison_operator::less));
+}
+
 TEST_F(rewrite_scan_test, mixed) {
     relation::graph_type r;
     auto c0 = bindings.stream_variable("c0");

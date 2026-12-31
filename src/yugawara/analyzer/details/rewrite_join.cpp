@@ -1,5 +1,6 @@
 #include "rewrite_join.h"
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -102,6 +103,37 @@ private:
         join_side side;
         index_candidate access;
         std::vector<relation::filter*> filters;
+
+        /// @brief the key column which has an equivalent condition with the opposite input (e.g. `L.x = R.x`),
+        ///     or empty if there is no such column (see find_join_key()).
+        optional_ptr<storage::column const> join_key;
+    };
+
+    /// @brief how we can read a join input only by its own conditions, if we read it first.
+    /// @details The larger value is better.
+    enum class leading_access_kind {
+        /// @brief we cannot expect to narrow the input enough: it may require a full scan.
+        unknown = 0,
+
+        /// @brief reads only a range on the join column (e.g. `R.x < 10` for `L.x = R.x`).
+        /// @attention This does not include the ranges on the other columns, because we cannot decide whether
+        ///     it is better to read the input first without the number of rows.
+        join_key_range,
+
+        /// @brief reads at most one row (e.g. `R.pk = 1`).
+        single_row,
+    };
+
+    /// @brief the estimation result of individual join inputs.
+    struct input_estimation {
+        /// @brief the best candidate to search this input for each row of the opposite input,
+        ///     or empty if there are no available indices.
+        std::optional<candidate> best {};
+
+        /// @brief the best way to read this input first.
+        /// @details This may be available on the different index from the best candidate above,
+        ///     because the later passes choose the index again in this case (see rewrite_scan()).
+        leading_access_kind leading_access { leading_access_kind::unknown };
     };
 
     index_estimator const& index_estimator_;
@@ -120,49 +152,63 @@ private:
         scan_key_collector right_collector { type_checker() };
         scan_key_collector left_collector { type_checker() };
         // NOTE: we estimate both inputs, and then rewrite only one of them (see select_input())
-        std::optional<candidate> right {};
-        std::optional<candidate> left {};
-        process_right(expr, right_collector, right);
-        process_left(expr, left_collector, left);
-        auto&& saved = select_input(expr, left, right);
+        auto right = estimate_right(expr, right_collector);
+        auto left = estimate_left(expr, left_collector);
+        auto&& selected = select_input(expr, left, right);
         // NOTE: if the search keys are same for every row of the opposite input (e.g. "R.x < 100" or "R.x = 1"),
         // the index join would read the same rows again and again, so that we leave the join as is.
         // The later passes will read them only once (see rewrite_scan()),
         // and join them by the other methods (see collect_join_keys()).
         // We test it after choosing the best one, to avoid falling back to the index of the other input,
         // because we cannot be sure that the best input is small enough to read it first
-        if (saved && depends_on_opposite(saved->access.terms)) {
-            auto condition = apply_result(expr, *saved);
-            merge_filters(std::move(condition), saved->filters);
+        if (selected && depends_on_opposite(selected->access.terms)) {
+            auto condition = apply_result(expr, *selected);
+            merge_filters(std::move(condition), selected->filters);
         }
     }
 
     /**
      * @brief selects the join input to rewrite as an index access.
      * @param expr the target join
-     * @param left the best candidate of the left input, or empty if there are no available indices
-     * @param right the best candidate of the right input, or empty if there are no available indices
+     * @param left the estimation result of the left input
+     * @param right the estimation result of the right input
      * @return the candidate to use, or empty if the join should not use any indices
      */
     std::optional<candidate>& select_input(
             relation::intermediate::join const& expr,
-            std::optional<candidate>& left,
-            std::optional<candidate>& right) const {
-        // NOTE: if either input is estimated to provide at most one row only by constants (e.g. "R.pk = 1"),
+            input_estimation& left,
+            input_estimation& right) const {
+        if (!left.best) {
+            return right.best;
+        }
+        if (!right.best) {
+            return left.best;
+        }
+        // NOTE: both inputs have available indices, so that we decide which input to read first
+
+        // if either input is estimated to provide at most one row only by constants (e.g. "R.pk = 1"),
         // we read that input first, and then search the index of the opposite input just once.
-        // If both inputs are so, the order of the tests does not matter, because the join will be left as is
-        if (left && is_constant_row(*left)) {
-            return right;
+        // If both inputs are so, the order of the tests does not matter, because we only read a few rows anyway
+        using kind = leading_access_kind;
+        if (left.leading_access == kind::single_row) {
+            return right.best;
         }
-        if (right && is_constant_row(*right)) {
-            return left;
+        if (right.leading_access == kind::single_row) {
+            return left.best;
         }
-        if (!left) {
-            return right;
+        // if only one of the inputs has its own range on the join column (e.g. "L.x = R.x AND R.x < 10"),
+        // and the other input is also available to search by the join condition, we read the former input first.
+        // Otherwise, we would read the whole of the other input.
+        // NOTE: here, the larger one is always join_key_range, and the other is unknown
+        if (left.leading_access > right.leading_access && right.best->join_key) {
+            return right.best;
         }
-        // NOTE: if the scores are same, is_better() returns false and then we prefer the right input,
+        if (right.leading_access > left.leading_access && left.best->join_key) {
+            return left.best;
+        }
+        // if the scores are same, is_better() returns false and then we prefer the right input,
         // which does not swap the join inputs
-        return is_better(expr, right, *left) ? left : right;
+        return is_better(expr, right.best, *left.best) ? left.best : right.best;
     }
 
     [[nodiscard]] optional_ptr<search_key_type_checker> type_checker() noexcept {
@@ -179,25 +225,23 @@ private:
         remove_orphaned_elements(graph);
     }
 
-    void process_left(
+    [[nodiscard]] input_estimation estimate_left(
             relation::intermediate::join& expr,
-            scan_key_collector& collector,
-            std::optional<candidate>& saved) const {
+            scan_key_collector& collector) {
         // rewriting the left input requires to swap the join inputs (see apply_result()),
         // and only the inner join keeps its semantics after that
         static constexpr join_kind_set allow {
                 join_kind::inner,
         };
         if (!allow.contains(expr.operator_kind())) {
-            return;
+            return {};
         }
-        process_input(expr, join_side::left, collector, saved);
+        return estimate_input(expr, join_side::left, collector);
     }
 
-    void process_right(
+    [[nodiscard]] input_estimation estimate_right(
             relation::intermediate::join& expr,
-            scan_key_collector& collector,
-            std::optional<candidate>& saved) const {
+            scan_key_collector& collector) {
         // the join kinds that join_find and join_scan can represent with the right input as the index side
         static constexpr join_kind_set allow {
                 join_kind::inner,
@@ -207,13 +251,13 @@ private:
                 join_kind::left_outer_at_most_one,
         };
         if (!allow.contains(expr.operator_kind())) {
-            return;
+            return {};
         }
         // NOTE: the filters between the scan and the join only refer the columns of the scan,
         // so that merging them into the join condition never changes the result for the join kinds above.
         // Note that, this is not true for NAAJ (Null-Aware Anti-Join), whose result depends on whether
         // the input has nulls, so that it must not be added into the join kinds above without care.
-        process_input(expr, join_side::right, collector, saved);
+        return estimate_input(expr, join_side::right, collector);
     }
 
     /**
@@ -221,22 +265,21 @@ private:
      * @param expr the target join
      * @param side the join input to estimate
      * @param collector the collector for the join input
-     * @param saved the best candidate of the join input so far, which will be replaced if better one is found
+     * @return the estimation result of the join input
      */
-    void process_input(
+    [[nodiscard]] input_estimation estimate_input(
             relation::intermediate::join& expr,
             join_side side,
-            scan_key_collector& collector,
-            std::optional<candidate>& saved) const {
+            scan_key_collector& collector) {
         std::vector<relation::filter*> filters {};
         auto scan = find_scan(input(expr, side), filters);
         if (!scan || !collector(*scan, scan_key_collector::scope::join)) {
-            return;
+            return {};
         }
         auto storages = collector.table().owner();
         if (!storages) {
             // there are no index information
-            return;
+            return {};
         }
         // NOTE: each_table_index() may hold a lock of the provider, so that we only collect the indices in it
         std::vector<std::shared_ptr<storage::index const>> indices {};
@@ -245,13 +288,24 @@ private:
                 [&](std::string_view, std::shared_ptr<storage::index const> const& entry) {
                     indices.emplace_back(entry);
                 });
+        // NOTE: this only collects the conditions in the filters of this input, to test whether it has its own range.
+        // The other collector may hide them by the conditions with the opposite input (e.g. "R.x < L.y AND R.x < 10")
+        scan_key_collector own_collector { type_checker() };
+        // We ignore the result, because the collector just provides no terms if there are no such conditions
+        (void) own_collector(*scan, scan_key_collector::scope::scan);
+        input_estimation result {};
         for (auto&& entry : indices) {
-            auto current = estimate(*scan, *entry, collector, side, filters);
+            auto current = estimate_candidate(*scan, *entry, collector, side, filters);
+            if (!current) {
+                continue;
+            }
+            result.leading_access = std::max(result.leading_access, estimate_leading_access(*current, own_collector));
             // FIXME: use more statistics of individual join inputs
-            if (current && is_better(expr, saved, *current)) {
-                saved = std::move(current);
+            if (is_better(expr, result.best, *current)) {
+                result.best = std::move(current);
             }
         }
+        return result;
     }
 
     static optional_ptr<relation::scan> find_scan(
@@ -287,7 +341,7 @@ private:
         }
     }
 
-    std::optional<candidate> estimate(
+    std::optional<candidate> estimate_candidate(
             relation::scan& scan,
             storage::index const& index,
             scan_key_collector& collector,
@@ -303,29 +357,76 @@ private:
             // no accepted methods
             return {};
         }
+        auto join_key = find_join_key(index, access.terms);
         return candidate {
                 scan,
                 side,
                 std::move(access),
                 { filters.begin(), filters.end() },
+                join_key,
         };
     }
 
     /**
-     * @brief returns whether any of the terms depends on the opposite input of the join.
+     * @brief returns whether the expression depends on the opposite input of the join.
      * @details The factors never refer the columns of the target scan (see search_key_term_builder),
      *      so that the stream variables in them always come from the opposite input.
      */
-    static bool depends_on_opposite(sequence_view<scan_key_collector::term* const> terms) {
+    static bool depends_on_opposite(scalar::expression const& factor) {
         bool found = false;
+        collect_stream_variables(factor, [&](auto&&) { found = true; });
+        return found;
+    }
+
+    /**
+     * @brief returns whether any of the terms depends on the opposite input of the join.
+     */
+    static bool depends_on_opposite(sequence_view<scan_key_collector::term* const> terms) {
         for (auto* term : terms) {
             for (auto&& factor : { term->equivalent_factor(), term->lower_factor(), term->upper_factor() }) {
-                if (factor) {
-                    collect_stream_variables(*factor, [&](auto&&) { found = true; });
+                if (factor && depends_on_opposite(*factor)) {
+                    return true;
                 }
             }
         }
-        return found;
+        return false;
+    }
+
+    /**
+     * @brief returns the leading key column which has an equivalent condition with the opposite input of the join.
+     * @details This skips the leading keys which are equivalent to constants, because they also narrow the scan
+     *      before the range of the resulting column.
+     * @return the key column, or empty if there is no such column
+     */
+    static optional_ptr<storage::column const> find_join_key(
+            storage::index const& index,
+            sequence_view<scan_key_collector::term* const> terms) {
+        for (std::size_t i = 0, n = terms.size(); i < n; ++i) {
+            auto factor = terms[i]->equivalent_factor();
+            if (!factor) {
+                break;
+            }
+            if (depends_on_opposite(*factor)) {
+                return index.keys()[i].column();
+            }
+        }
+        return {};
+    }
+
+    /**
+     * @brief estimates how to read the join input first, using the index of the candidate.
+     * @param target the candidate of the join input
+     * @param own_collector the collector only for the conditions of the join input itself
+     * @return the estimated kind
+     */
+    static leading_access_kind estimate_leading_access(candidate const& target, scan_key_collector& own_collector) {
+        if (is_constant_row(target)) {
+            return leading_access_kind::single_row;
+        }
+        if (target.join_key && own_collector.find_range(*target.join_key)) {
+            return leading_access_kind::join_key_range;
+        }
+        return leading_access_kind::unknown;
     }
 
     /**
@@ -359,13 +460,8 @@ private:
             saved_scale = saved_vol->row_count * saved_vol->column_size;
             current_scale = current_vol->row_count * current_vol->column_size;
         }
-        switch (compare_index_candidates(current.access, current_scale, saved->access, saved_scale, parameters_)) {
-            case candidate_comparison::better: return true;
-            case candidate_comparison::worse: return false;
-            case candidate_comparison::equivalent: break;
-        }
-        // if the scores are same, we prefer the constant row, because it enables reading the input first
-        return is_constant_row(current) && !is_constant_row(*saved);
+        return compare_index_candidates(current.access, current_scale, saved->access, saved_scale, parameters_)
+                == candidate_comparison::better;
     }
 
     expression_ref apply_result(relation::intermediate::join& expr, candidate& saved) {

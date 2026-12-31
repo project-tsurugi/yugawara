@@ -57,10 +57,22 @@ public:
 
     /**
      * @brief returns the search term for the given key variable.
+     * @details If the key has both equivalent and range terms, this returns the equivalent one.
+     *      If the key has two or more equivalent terms, this returns one of them (unspecified).
      * @param key the target key variable
      * @return the corresponded search term
+     * @return empty if there are no terms for the key
      */
     [[nodiscard]] ::takatori::util::optional_ptr<search_key_term> find(::takatori::descriptor::variable const& key);
+
+    /**
+     * @brief returns the range term for the given key variable.
+     * @param key the target key variable
+     * @return the corresponded range term, even if the key also has equivalent terms
+     * @return empty if there are no range terms
+     */
+    [[nodiscard]] ::takatori::util::optional_ptr<search_key_term> find_range(
+            ::takatori::descriptor::variable const& key);
 
     void clear();
 

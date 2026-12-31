@@ -336,6 +336,49 @@ TEST_F(collect_join_keys_test, right_scan) {
     EXPECT_EQ(join.condition(), nullptr);
 }
 
+TEST_F(collect_join_keys_test, right_find_with_range) {
+    // T0.C0 = T1.C0 AND T1.C0 < 100
+    relation::graph_type r;
+    auto cl0 = bindings.stream_variable("cl0");
+    auto&& inl = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { bindings(t0c0), cl0 },
+            },
+    });
+    auto cr0 = bindings.stream_variable("cr0");
+    auto&& inr = r.insert(relation::scan {
+            bindings(*i1),
+            {
+                    { bindings(t1c0), cr0 },
+            },
+    });
+    auto&& join = r.insert(relation::intermediate::join {
+            relation::join_kind::left_outer,
+            land(
+                    compare(varref(cl0), varref(cr0)),
+                    compare(varref(cr0), constant(100), cmp::less)),
+    });
+    auto&& out = r.insert(relation::emit { cl0, cr0 });
+    inl.output() >> join.left();
+    inr.output() >> join.right();
+    join.output() >> out.input();
+
+    apply(r);
+
+    // the key must appear just once, as the equivalent condition
+    ASSERT_EQ(join.lower().keys().size(), 1);
+    EXPECT_EQ(join.lower().keys()[0].variable(), cr0);
+    EXPECT_EQ(join.lower().keys()[0].value(), varref(cl0));
+    ASSERT_EQ(join.upper().keys().size(), 1);
+    EXPECT_EQ(join.upper().keys()[0].variable(), cr0);
+    EXPECT_EQ(join.upper().keys()[0].value(), varref(cl0));
+
+    // and the range is still evaluated
+    ASSERT_TRUE(join.condition());
+    EXPECT_EQ(*join.condition(), compare(varref(cr0), constant(100), cmp::less));
+}
+
 TEST_F(collect_join_keys_test, left_find) {
     relation::graph_type r;
     auto cl0 = bindings.stream_variable("cl0");
