@@ -4,6 +4,7 @@
 
 #include <yugawara/analyzer/index_estimator.h>
 #include <yugawara/analyzer/index_selection_parameters.h>
+#include <yugawara/analyzer/search_key_restriction.h>
 
 #include "flow_volume_info.h"
 
@@ -25,12 +26,14 @@ namespace yugawara::analyzer::details {
  * @param parameters the parameters to choose an index from the estimations
  * @param flow_volume the flow volume information
  * @param allow_join_scan whether to allow `join_scan` operations
+ * @param restriction decides whether values must not be used as the search keys, or empty if there are no restrictions
  */
 void rewrite_join(
         ::takatori::relation::graph_type& graph,
         analyzer::index_estimator const& index_estimator,
         index_selection_parameters const& parameters,
         flow_volume_info const& flow_volume,
-        bool allow_join_scan = true);
+        bool allow_join_scan = true,
+        search_key_restriction const& restriction = {});
 
 } // namespace yugawara::analyzer::details

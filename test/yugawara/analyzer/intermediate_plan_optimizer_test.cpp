@@ -5,8 +5,10 @@
 #include <gtest/gtest.h>
 
 #include <takatori/scalar/binary.h>
+#include <takatori/scalar/cast.h>
 #include <takatori/scalar/let.h>
 
+#include <takatori/type/decimal.h>
 #include <takatori/type/primitive.h>
 #include <takatori/type/table.h>
 
@@ -17,12 +19,15 @@
 #include <takatori/relation/emit.h>
 #include <takatori/relation/filter.h>
 #include <takatori/relation/project.h>
+#include <takatori/relation/join_find.h>
 #include <takatori/relation/join_scan.h>
 
 #include <takatori/relation/intermediate/distinct.h>
+#include <takatori/relation/intermediate/escape.h>
 #include <takatori/relation/intermediate/join.h>
 #include <takatori/relation/intermediate/limit.h>
 
+#include <takatori/util/clonable.h>
 #include <takatori/util/downcast.h>
 
 #include <yugawara/binding/factory.h>
@@ -734,6 +739,78 @@ TEST_F(intermediate_plan_optimizer_test, rewrite_join_suppress_broadcast) {
     EXPECT_EQ(join.condition(), compare(cl1, cr1, comparison_operator::less));
 }
 
+TEST_F(intermediate_plan_optimizer_test, rewrite_join_search_key_restriction) {
+    // SELECT T0.C0
+    // FROM T0
+    // INNER JOIN T1 R0 ON T0.C0 = R0.C0
+    // INNER JOIN T1 R1 ON CAST(T0.C0 AS DECIMAL(5, 2)) = R1.C0
+    storages->add_index(storage::index { t1, "x1", { t1c0 } });
+    for (bool restricted : { false, true }) {
+        relation::graph_type r;
+        auto cl0 = bindings.stream_variable("cl0");
+        auto&& in_left = r.insert(relation::scan {
+                bindings(*i0),
+                {
+                        { bindings(t0c0), cl0 },
+                },
+        });
+        // NOTE: these operators only appear in the optimization
+        auto ce0 = bindings.stream_variable("ce0");
+        auto&& escape = r.insert(relation::intermediate::escape {
+                { cl0, ce0 },
+        });
+        auto&& fence = r.insert(extension::relation::fence { 0, 0 });
+        auto cr0 = bindings.stream_variable("cr0");
+        auto&& in_r0 = r.insert(relation::scan {
+                bindings(*i1),
+                {
+                        { bindings(t1c0), cr0 },
+                },
+        });
+        auto cr1 = bindings.stream_variable("cr1");
+        auto&& in_r1 = r.insert(relation::scan {
+                bindings(*i1),
+                {
+                        { bindings(t1c0), cr1 },
+                },
+        });
+        auto&& j0 = r.insert(relation::intermediate::join {
+                relation::join_kind::inner,
+                compare(varref(ce0), varref(cr0)),
+        });
+        auto&& j1 = r.insert(relation::intermediate::join {
+                relation::join_kind::inner,
+                compare(
+                        scalar::cast { t::decimal(5, 2), scalar::cast_loss_policy::ignore, varref(ce0) },
+                        varref(cr1)),
+        });
+        auto&& out = r.insert(relation::emit { ce0 });
+        in_left.output() >> escape.input();
+        escape.output() >> fence.input();
+        fence.output() >> j0.left();
+        in_r0.output() >> j0.right();
+        j0.output() >> j1.left();
+        in_r1.output() >> j1.right();
+        j1.output() >> out.input();
+
+        auto opts = options();
+        if (restricted) {
+            opts.search_key_restriction() = [](auto&&, auto&& value) {
+                return value.kind() == ::takatori::type::type_kind::decimal;
+            };
+        }
+        intermediate_plan_optimizer optimizer { opts };
+        optimizer(r);
+
+        // only the second join is restricted
+        EXPECT_EQ(fence.output().opposite()->owner().kind(), relation::join_find::tag);
+        EXPECT_EQ(
+                out.input().opposite()->owner().kind(),
+                restricted ? relation::intermediate::join::tag : relation::join_find::tag);
+        EXPECT_EQ(r.contains(in_r1), restricted);
+    }
+}
+
 TEST_F(intermediate_plan_optimizer_test, rewrite_scan) {
     relation::graph_type r;
     auto c0 = bindings.stream_variable("c0");
@@ -781,6 +858,47 @@ TEST_F(intermediate_plan_optimizer_test, rewrite_scan) {
     ASSERT_EQ(find.keys().size(), 1);
     EXPECT_EQ(find.keys()[0].variable(), bindings(t0c0));
     EXPECT_EQ(find.keys()[0].value(), constant(0));
+}
+
+TEST_F(intermediate_plan_optimizer_test, rewrite_scan_search_key_restriction) {
+    // SELECT C0 FROM T0 WHERE C0 = CAST(1 AS DECIMAL(5, 2))
+    storages->add_index(storage::index { t0, "x0", { t0c0 } });
+    auto c0 = bindings.stream_variable("c0");
+    auto condition = compare(
+            varref(c0),
+            scalar::cast { t::decimal(5, 2), scalar::cast_loss_policy::ignore, constant(1) });
+    for (bool restricted : { false, true }) {
+        relation::graph_type r;
+        auto&& in = r.insert(relation::scan {
+                bindings(*i0),
+                {
+                        { bindings(t0c0), c0 },
+                },
+        });
+        auto&& filter = r.insert(relation::filter { ::takatori::util::clone_unique(condition) });
+        auto&& out = r.insert(relation::emit { c0 });
+        in.output() >> filter.input();
+        filter.output() >> out.input();
+
+        auto opts = options();
+        if (restricted) {
+            opts.search_key_restriction() = [](auto&&, auto&& value) {
+                return value.kind() == ::takatori::type::type_kind::decimal;
+            };
+        }
+        intermediate_plan_optimizer optimizer { opts };
+        optimizer(r);
+
+        if (restricted) {
+            ASSERT_TRUE(r.contains(in));
+            EXPECT_FALSE(in.lower());
+            EXPECT_FALSE(in.upper());
+            auto&& f = next<relation::filter>(in.output());
+            EXPECT_EQ(f.condition(), condition);
+        } else {
+            EXPECT_EQ(out.input().opposite()->owner().kind(), relation::find::tag);
+        }
+    }
 }
 
 TEST_F(intermediate_plan_optimizer_test, rewrite_scan_order_over_apply) {

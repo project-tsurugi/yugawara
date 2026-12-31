@@ -1,5 +1,7 @@
 #include "search_key_term_builder.h"
 
+#include <utility>
+
 #include <takatori/scalar/dispatch.h>
 #include <takatori/scalar/walk.h>
 
@@ -7,6 +9,7 @@
 #include <takatori/util/exception.h>
 
 #include "decompose_predicate.h"
+#include "search_key_type_checker.h"
 
 namespace yugawara::analyzer::details {
 
@@ -69,8 +72,10 @@ class factor_collector {
 public:
     explicit factor_collector(
             variable_set const& keys,
+            optional_ptr<search_key_type_checker> type_checker,
             factor_info_map& factors) noexcept :
         keys_ { keys },
+        type_checker_ { std::move(type_checker) },
         factor_info_map_ { factors }
     {}
 
@@ -90,6 +95,9 @@ public:
 
     void operator()(scalar::compare& expr, expression_ref&& ref, bool negate) {
         if (auto key = keys_.extract_if(expr.left()); key && !keys_.contains(expr.right())) {
+            if (!is_available(*key, expr.right())) {
+                return;
+            }
             factor_info_map_.emplace(
                     *key,
                     factor_info {
@@ -100,6 +108,9 @@ public:
             return;
         }
         if (auto key = keys_.extract_if(expr.right()); key && !keys_.contains(expr.left())) {
+            if (!is_available(*key, expr.left())) {
+                return;
+            }
             factor_info_map_.emplace(
                     *key,
                     factor_info {
@@ -115,7 +126,12 @@ public:
 
 private:
     key_variable_detector keys_;
+    optional_ptr<search_key_type_checker> type_checker_;
     factor_info_map& factor_info_map_;
+
+    [[nodiscard]] bool is_available(descriptor::variable const& key, scalar::expression const& value) {
+        return !type_checker_ || (*type_checker_)(key, value);
+    }
 
     void dispatch(scalar::expression& expr, expression_ref&& ref, bool negate = false) {
         scalar::dispatch(*this, expr, std::move(ref), negate);
@@ -135,6 +151,10 @@ private:
 
 } // namespace
 
+search_key_term_builder::search_key_term_builder(optional_ptr<search_key_type_checker> type_checker) noexcept :
+    type_checker_ { std::move(type_checker) }
+{}
+
 void search_key_term_builder::reserve_keys(std::size_t count) {
     keys_.reserve(count);
 }
@@ -146,7 +166,7 @@ void search_key_term_builder::add_key(descriptor::variable key) {
 
 void search_key_term_builder::add_predicate(expression_ref predicate) {
     check_before_build();
-    factor_collector collector { keys_, factors_ };
+    factor_collector collector { keys_, type_checker_, factors_ };
     collector(std::move(predicate));
 }
 

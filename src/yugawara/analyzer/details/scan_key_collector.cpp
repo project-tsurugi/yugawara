@@ -1,5 +1,7 @@
 #include "scan_key_collector.h"
 
+#include <utility>
+
 #include <takatori/relation/intermediate/dispatch.h>
 
 #include <takatori/util/exception.h>
@@ -95,6 +97,10 @@ private:
 };
 
 } // namespace
+
+scan_key_collector::scan_key_collector(optional_ptr<search_key_type_checker> type_checker) noexcept :
+    term_builder_ { std::move(type_checker) }
+{}
 
 bool scan_key_collector::operator()(relation::scan& expression, scope target) {
     clear();

@@ -8,6 +8,7 @@
 
 #include <yugawara/analyzer/index_estimator.h>
 #include <yugawara/analyzer/index_selection_parameters.h>
+#include <yugawara/analyzer/search_key_restriction.h>
 #include <yugawara/remote/location_options.h>
 #include <yugawara/runtime_feature.h>
 
@@ -54,6 +55,16 @@ public:
 
     /// @copydoc index_selection_parameters()
     [[nodiscard]] analyzer::index_selection_parameters const& index_selection_parameters() const noexcept;
+
+    /**
+     * @brief returns the restriction of values to search for index entries, by their types.
+     * @return the restriction of the search keys
+     * @see compiler_options::search_key_restriction()
+     */
+    [[nodiscard]] analyzer::search_key_restriction& search_key_restriction() noexcept;
+
+    /// @copydoc search_key_restriction()
+    [[nodiscard]] analyzer::search_key_restriction const& search_key_restriction() const noexcept;
 
     /**
      * @brief returns whether to enable disjunction range hinting.
@@ -127,6 +138,7 @@ public:
 private:
     ::takatori::util::maybe_shared_ptr<analyzer::index_estimator const> index_estimator_ {};
     analyzer::index_selection_parameters index_selection_parameters_ {};
+    analyzer::search_key_restriction search_key_restriction_ {};
     runtime_feature_set runtime_features_ { runtime_feature_all };
 
     bool enable_disjunction_range_hinting_ {};

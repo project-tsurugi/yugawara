@@ -18,6 +18,8 @@
 
 namespace yugawara::analyzer::details {
 
+class search_key_type_checker;
+
 /**
  * @brief collects scan keys.
  */
@@ -38,6 +40,18 @@ public:
         /// @brief the filters which directly succeed the scan, and the condition of the succeeding join.
         join,
     };
+
+    /**
+     * @brief creates a new instance, which accepts values of any types as the scan keys.
+     */
+    scan_key_collector() = default;
+
+    /**
+     * @brief creates a new instance.
+     * @param type_checker decides whether the values are available as the scan keys,
+     *      or empty to accept values of any types
+     */
+    explicit scan_key_collector(::takatori::util::optional_ptr<search_key_type_checker> type_checker) noexcept;
 
     /**
      * @brief collect scan key terms for the target scan expression.

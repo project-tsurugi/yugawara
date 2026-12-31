@@ -212,6 +212,7 @@ private:
         sub.options().runtime_features() = options_.runtime_features();
         sub.options().index_estimator(options_.index_estimator());
         sub.options().index_selection_parameters() = options_.index_selection_parameters();
+        sub.options().search_key_restriction() = options_.search_key_restriction();
         sub.options().enable_disjunction_range_hinting() = options_.enable_disjunction_range_hinting();
         sub.options().enable_external_variable_inlining() = options_.enable_external_variable_inlining();
         sub.options().max_partial_limit_count() = options_.max_partial_limit_count();

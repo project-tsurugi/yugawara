@@ -27,6 +27,7 @@
 #include "collect_stream_variables.h"
 #include "index_candidate.h"
 #include "scan_key_collector.h"
+#include "search_key_type_checker.h"
 #include "remove_orphaned_elements.h"
 #include "rewrite_criteria.h"
 
@@ -52,20 +53,29 @@ public:
             index_estimator const& index_estimator,
             index_selection_parameters const& parameters,
             flow_volume_info const& flow_volume,
-            bool allow_join_scan) :
+            bool allow_join_scan,
+            search_key_restriction const& restriction) :
         index_estimator_ { index_estimator },
         parameters_ { parameters },
         flow_volume_ { flow_volume },
-        allow_join_scan_ { allow_join_scan }
+        allow_join_scan_ { allow_join_scan },
+        restriction_ { restriction }
     {}
 
     void process(relation::graph_type& graph) {
         work_graph_.clear();
+        type_checker_.reset();
         for (auto&& expr : graph) {
             if (expr.kind() == relation::intermediate::join::tag) {
                 auto&& join = unsafe_downcast<relation::intermediate::join>(expr);
                 // NOTE: the join with end-points is already rewritten (by collect_join_keys) or built by other front-ends
                 if (!join.lower() && !join.upper()) {
+                    if (restriction_ && !type_checker_) {
+                        // NOTE: the join condition may refer to any variables in the upstream, and rewriting joins
+                        // never declares new variables, so that the types are computed only once for the graph
+                        type_checker_.emplace(restriction_);
+                        type_checker_->resolve(graph);
+                    }
                     process(join);
                 }
             }
@@ -98,13 +108,17 @@ private:
     index_selection_parameters const& parameters_;
     flow_volume_info const& flow_volume_;
     bool allow_join_scan_;
+    search_key_restriction const& restriction_;
+
+    /// @brief decides whether the values are available as the search keys, or empty to accept values of any types.
+    std::optional<search_key_type_checker> type_checker_ {};
 
     relation::graph_type work_graph_ {};
 
     void process(relation::intermediate::join& expr) {
         // NOTE: the collectors and the candidate are only valid while processing the current join
-        scan_key_collector right_collector {};
-        scan_key_collector left_collector {};
+        scan_key_collector right_collector { type_checker() };
+        scan_key_collector left_collector { type_checker() };
         std::optional<candidate> saved {};
         // NOTE: we estimate the both inputs, and then rewrite only one of them (see is_better())
         process_right(expr, right_collector, saved);
@@ -118,6 +132,13 @@ private:
             auto condition = apply_result(expr, *saved);
             merge_filters(std::move(condition), saved->filters);
         }
+    }
+
+    [[nodiscard]] optional_ptr<search_key_type_checker> type_checker() noexcept {
+        if (type_checker_) {
+            return *type_checker_;
+        }
+        return {};
     }
 
     void install(relation::graph_type& graph) {
@@ -430,8 +451,9 @@ void rewrite_join(
         analyzer::index_estimator const& index_estimator,
         index_selection_parameters const& parameters,
         flow_volume_info const& flow_volume,
-        bool allow_join_scan) {
-    engine e { index_estimator, parameters, flow_volume, allow_join_scan };
+        bool allow_join_scan,
+        search_key_restriction const& restriction) {
+    engine e { index_estimator, parameters, flow_volume, allow_join_scan, restriction };
     e.process(graph);
 }
 

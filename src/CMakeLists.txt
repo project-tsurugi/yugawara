@@ -154,6 +154,7 @@ add_library(yugawara
     yugawara/analyzer/details/index_estimator_result.cpp
     yugawara/analyzer/details/search_key_term.cpp
     yugawara/analyzer/details/search_key_term_builder.cpp
+    yugawara/analyzer/details/search_key_type_checker.cpp
     yugawara/analyzer/details/scan_key_collector.cpp
     yugawara/analyzer/details/index_candidate.cpp
     yugawara/analyzer/details/rewrite_join.cpp

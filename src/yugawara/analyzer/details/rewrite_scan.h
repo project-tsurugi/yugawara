@@ -4,6 +4,7 @@
 
 #include <yugawara/analyzer/index_estimator.h>
 #include <yugawara/analyzer/index_selection_parameters.h>
+#include <yugawara/analyzer/search_key_restriction.h>
 
 #include "path_capability.h"
 
@@ -48,6 +49,7 @@ struct scan_capability_options {
  * @param parameters the parameters to choose an index from the estimations
  * @param scan_capabilities the capabilities of the `scan`, which decide whether it can provide the row order
  * @param capability_options the options to find the path capabilities (see find_path_capabilities())
+ * @param restriction decides whether values must not be used as the search keys, or empty if there are no restrictions
  * @see absorb_limits()
  */
 void rewrite_scan(
@@ -55,6 +57,7 @@ void rewrite_scan(
         class index_estimator const& index_estimator,
         index_selection_parameters const& parameters,
         scan_capability_options const& scan_capabilities,
-        path_capability_options const& capability_options);
+        path_capability_options const& capability_options,
+        search_key_restriction const& restriction = {});
 
 } // namespace yugawara::analyzer::details

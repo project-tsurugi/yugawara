@@ -36,6 +36,14 @@ analyzer::index_selection_parameters const& intermediate_plan_optimizer_options:
     return index_selection_parameters_;
 }
 
+analyzer::search_key_restriction& intermediate_plan_optimizer_options::search_key_restriction() noexcept {
+    return search_key_restriction_;
+}
+
+analyzer::search_key_restriction const& intermediate_plan_optimizer_options::search_key_restriction() const noexcept {
+    return search_key_restriction_;
+}
+
 bool& intermediate_plan_optimizer_options::enable_disjunction_range_hinting() noexcept {
     return enable_disjunction_range_hinting_;
 }

@@ -34,6 +34,7 @@
 #include "rewrite_criteria.h"
 #include "row_prefix_requirement.h"
 #include "scan_key_collector.h"
+#include "search_key_type_checker.h"
 #include "remove_orphaned_elements.h"
 
 namespace yugawara::analyzer::details {
@@ -283,11 +284,13 @@ public:
             index_estimator const& index_estimator,
             index_selection_parameters const& parameters,
             scan_capability_options const& scan_capabilities,
-            path_capability_options const& capability_options) :
+            path_capability_options const& capability_options,
+            search_key_restriction const& restriction) :
         index_estimator_ { index_estimator },
         parameters_ { parameters },
         scan_capabilities_ { scan_capabilities },
-        capability_options_ { capability_options }
+        capability_options_ { capability_options },
+        restriction_ { restriction }
     {}
 
     void process(relation::graph_type& graph) {
@@ -308,12 +311,21 @@ private:
     index_selection_parameters const& parameters_;
     scan_capability_options scan_capabilities_;
     path_capability_options capability_options_;
+    search_key_restriction const& restriction_;
 
     relation::graph_type work_graph_ {};
 
     void process(relation::scan& expr) {
         // NOTE: the collector and the candidate are only valid while processing the current scan
-        scan_key_collector collector {};
+        std::optional<search_key_type_checker> type_checker {};
+        optional_ptr<search_key_type_checker> type_checker_ref {};
+        if (restriction_) {
+            // NOTE: the conditions of the scan only refer to its columns and external variables
+            type_checker.emplace(restriction_);
+            type_checker->resolve(expr);
+            type_checker_ref.reset(*type_checker);
+        }
+        scan_key_collector collector { type_checker_ref };
         // NOTE: this may return false if the scan has no conditions, but the collector is still available
         bool has_terms = collector(expr, scan_key_collector::scope::scan);
         auto requested_order = find_order_request(expr, capability_options_);
@@ -465,8 +477,9 @@ void rewrite_scan(
         class index_estimator const& index_estimator,
         index_selection_parameters const& parameters,
         scan_capability_options const& scan_capabilities,
-        path_capability_options const& capability_options) {
-    engine e { index_estimator, parameters, scan_capabilities, capability_options };
+        path_capability_options const& capability_options,
+        search_key_restriction const& restriction) {
+    engine e { index_estimator, parameters, scan_capabilities, capability_options, restriction };
     e.process(graph);
 }
 

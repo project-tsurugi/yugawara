@@ -1,4 +1,5 @@
 #include <yugawara/analyzer/details/scan_key_collector.h>
+#include <yugawara/analyzer/details/search_key_type_checker.h>
 
 #include <gtest/gtest.h>
 
@@ -6,6 +7,10 @@
 #include <takatori/relation/scan.h>
 #include <takatori/relation/filter.h>
 #include <takatori/relation/emit.h>
+
+#include <takatori/scalar/cast.h>
+
+#include <takatori/type/decimal.h>
 
 #include <yugawara/binding/factory.h>
 #include <yugawara/storage/configurable_provider.h>
@@ -163,6 +168,48 @@ TEST_F(scan_key_collector_test, multiple) {
     EXPECT_EQ(t0->equivalent_factor(), constant(0));
     EXPECT_EQ(t1->equivalent_factor(), constant(1));
     EXPECT_EQ(t2->equivalent_factor(), constant(2));
+}
+
+TEST_F(scan_key_collector_test, type_checker) {
+    // C0 < CAST(5 AS DECIMAL) AND C0 < 8 AND CAST(1 AS DECIMAL) = C1
+    relation::graph_type r;
+    auto c0 = bindings.stream_variable("c0");
+    auto c1 = bindings.stream_variable("c1");
+    auto&& in = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { bindings(t0c0), c0 },
+                    { bindings(t0c1), c1 },
+            },
+    });
+    auto decimal = [](int value) {
+        return scalar::cast { t::decimal(5, 2), scalar::cast_loss_policy::ignore, constant(value) };
+    };
+    auto&& f0 = r.insert(relation::filter {
+            land(
+                    land(
+                            compare(varref(c0), decimal(5), comparison_operator::less),
+                            compare(varref(c0), constant(8), comparison_operator::less)),
+                    compare(decimal(1), varref(c1))),
+    });
+    auto&& out = r.insert(relation::emit { c0 });
+    in.output() >> f0.input();
+    f0.output() >> out.input();
+
+    search_key_restriction restriction = [](auto&&, auto&& value) {
+        return value.kind() == ::takatori::type::type_kind::decimal;
+    };
+    search_key_type_checker checker { restriction };
+    checker.resolve(in);
+    scan_key_collector collector { checker };
+    ASSERT_TRUE(collector(in));
+
+    // the available one must be used even if there are unavailable ones
+    auto&& s0 = collector.find(t0c0);
+    ASSERT_TRUE(s0);
+    EXPECT_EQ(s0->upper_factor(), constant(8));
+
+    EXPECT_FALSE(collector.find(t0c1));
 }
 
 } // namespace yugawara::analyzer::details

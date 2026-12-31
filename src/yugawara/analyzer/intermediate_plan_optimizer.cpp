@@ -103,7 +103,8 @@ void intermediate_plan_optimizer::operator()(::takatori::relation::graph_type& g
                 options_.index_estimator(),
                 options_.index_selection_parameters(),
                 flow_volume,
-                options_.runtime_features().contains(runtime_feature::index_join_scan));
+                options_.runtime_features().contains(runtime_feature::index_join_scan),
+                options_.search_key_restriction());
     }
     details::collect_join_keys(
             graph,
@@ -115,7 +116,8 @@ void intermediate_plan_optimizer::operator()(::takatori::relation::graph_type& g
             options_.index_estimator(),
             options_.index_selection_parameters(),
             compute_scan_capabilities(options_.runtime_features()),
-            capability_options);
+            capability_options,
+            options_.search_key_restriction());
     details::remove_redundant_conditions(graph);
     if (options_.runtime_features().contains(runtime_feature::scan_limit)) {
         details::absorb_limits(graph, capability_options);

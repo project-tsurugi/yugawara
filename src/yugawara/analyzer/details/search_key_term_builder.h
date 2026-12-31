@@ -15,11 +15,25 @@
 
 namespace yugawara::analyzer::details {
 
+class search_key_type_checker;
+
 /**
  * @brief builds search_key_term from predicates.
  */
 class search_key_term_builder {
 public:
+    /**
+     * @brief creates a new instance, which accepts values of any types.
+     */
+    search_key_term_builder() = default;
+
+    /**
+     * @brief creates a new instance.
+     * @param type_checker decides whether the values are available as the search key,
+     *      and then this ignores the predicates with unavailable values. Or empty to accept values of any types.
+     */
+    explicit search_key_term_builder(::takatori::util::optional_ptr<search_key_type_checker> type_checker) noexcept;
+
     /**
      * @brief reserve the key variables space.
      * @param count the number of key variables
@@ -81,6 +95,7 @@ public:
     [[nodiscard]] std::pair<term_map::iterator, term_map::iterator> search(::takatori::descriptor::variable const& key);
 
 private:
+    ::takatori::util::optional_ptr<search_key_type_checker> type_checker_ {};
     variable_set keys_;
     factor_info_map factors_;
     term_map terms_;

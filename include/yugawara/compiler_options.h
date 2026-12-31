@@ -8,6 +8,7 @@
 
 #include <yugawara/analyzer/index_estimator.h>
 #include <yugawara/analyzer/index_selection_parameters.h>
+#include <yugawara/analyzer/search_key_restriction.h>
 #include <yugawara/storage/prototype_processor.h>
 #include <yugawara/remote/symbol_location_query.h>
 #include <yugawara/remote/location_options.h>
@@ -145,6 +146,20 @@ public:
     [[nodiscard]] analyzer::index_selection_parameters const& index_selection_parameters() const noexcept;
 
     /**
+     * @brief returns the restriction of values to search for index entries, by their types.
+     * @details The compiler never uses the restricted values as the search keys of indices, and chooses other
+     *      operations instead, like full scans.
+     *      If this is empty (default), the compiler uses values of any types, even if they are not convertible to
+     *      the type of the index key column, and then the query may fail.
+     *      If this is not empty, the compiler additionally computes the types of variables in the optimization.
+     * @return the restriction of the search keys
+     */
+    [[nodiscard]] analyzer::search_key_restriction& search_key_restriction() noexcept;
+
+    /// @copydoc search_key_restriction()
+    [[nodiscard]] analyzer::search_key_restriction const& search_key_restriction() const noexcept;
+
+    /**
      * @brief returns whether to enable disjunction range hinting.
      * @return true if disjunction range hinting is enabled
      * @return false otherwise
@@ -245,6 +260,7 @@ private:
     ::takatori::util::maybe_shared_ptr<::yugawara::storage::prototype_processor> storage_processor_ {};
     ::takatori::util::maybe_shared_ptr<analyzer::index_estimator const> index_estimator_ {};
     analyzer::index_selection_parameters index_selection_parameters_ {};
+    analyzer::search_key_restriction search_key_restriction_ {};
 
     bool enable_disjunction_range_hinting_ { default_enable_disjunction_range_hinting };
     bool enable_external_variable_inlining_ { default_enable_external_variable_inlining };

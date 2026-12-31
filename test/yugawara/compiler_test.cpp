@@ -1,5 +1,7 @@
 #include <yugawara/compiler.h>
 
+#include <algorithm>
+
 #include <gtest/gtest.h>
 
 #include <takatori/type/primitive.h>
@@ -10,6 +12,7 @@
 
 #include <takatori/scalar/function_call.h>
 #include <takatori/scalar/binary.h>
+#include <takatori/scalar/cast.h>
 #include <takatori/scalar/let.h>
 
 #include <takatori/relation/scan.h>
@@ -3072,6 +3075,45 @@ TEST_F(compiler_test, feat_scalar_subquery_correlation) {
     EXPECT_EQ(r2.columns()[1], c0m);
 
     dump(result);
+}
+
+TEST_F(compiler_test, search_key_restriction) {
+    // SELECT C0 FROM T0 WHERE C0 = CAST(1 AS INT8)
+    storages->add_index({ t0, "X0", { t0c0 } });
+    for (bool restricted : { false, true }) {
+        relation::graph_type r;
+        auto c0 = bindings.stream_variable("c0");
+        auto&& in = r.insert(relation::scan {
+                bindings(*i0),
+                {
+                        { bindings(t0c0), c0 },
+                },
+        });
+        auto&& filter = r.insert(relation::filter {
+                compare(varref(c0), scalar::cast { t::int8(), scalar::cast_loss_policy::ignore, constant(1) }),
+        });
+        auto&& out = r.insert(relation::emit { c0 });
+        in.output() >> filter.input();
+        filter.output() >> out.input();
+
+        auto opts = options();
+        if (restricted) {
+            opts.search_key_restriction() = [](auto&& key, auto&& value) {
+                return key.kind() == ::takatori::type::type_kind::int4
+                        && value.kind() == ::takatori::type::type_kind::int8;
+            };
+        }
+        auto result = compiler()(opts, std::move(r));
+        ASSERT_TRUE(result);
+
+        auto&& c = downcast<statement::execute>(result.statement());
+        ASSERT_EQ(c.execution_plan().size(), 1);
+        auto&& p0 = find(c.execution_plan(), out);
+        bool found = std::any_of(p0.operators().begin(), p0.operators().end(), [](auto&& expr) {
+            return expr.kind() == relation::expression_kind::find;
+        });
+        EXPECT_EQ(found, !restricted);
+    }
 }
 
 } // namespace yugawara
