@@ -93,7 +93,7 @@ private:
         auto cmp = compare_volume(left_vol, right_vol);
 
         auto local_features = features_;
-        if (expr.operator_kind() == join_kind::full_outer) {
+        if (expr.operator_kind() == join_kind::full_outer || is_shuffle_join_hinted(expr)) {
             local_features.erase(feature::broadcast_find);
             local_features.erase(feature::broadcast_scan);
         }
@@ -119,6 +119,11 @@ private:
             }
         }
         organize_key(expr, right_term_buf_);
+    }
+
+    static bool is_shuffle_join_hinted(relation::intermediate::join const& expr) {
+        auto&& hint = expr.hint();
+        return hint && hint->kind() == relation::intermediate::join_hint_kind::shuffle_join;
     }
 
     static volume_cmp compare_volume(

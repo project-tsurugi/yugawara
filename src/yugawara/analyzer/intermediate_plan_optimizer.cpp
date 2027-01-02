@@ -3,6 +3,7 @@
 #include <optional>
 #include <utility>
 
+#include "details/remove_optimizer_hints.h"
 #include "details/remove_variable_aliases.h"
 #include "details/remove_redundant_sort_keys.h"
 #include "details/remove_unused_stream_variables.h"
@@ -67,6 +68,9 @@ static constexpr details::scan_capability_options compute_scan_capabilities(runt
 }
 
 void intermediate_plan_optimizer::operator()(::takatori::relation::graph_type& graph) {
+    if (!options_.enable_optimizer_hints()) {
+        details::remove_optimizer_hints(graph);
+    }
     details::remove_variable_aliases(
             graph,
             options_.enable_external_variable_inlining());

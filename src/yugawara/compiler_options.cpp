@@ -104,6 +104,14 @@ bool compiler_options::enable_write_read_isolation() const noexcept {
     return enable_write_read_isolation_;
 }
 
+bool& compiler_options::enable_optimizer_hints() noexcept {
+    return enable_optimizer_hints_;
+}
+
+bool compiler_options::enable_optimizer_hints() const noexcept {
+    return enable_optimizer_hints_;
+}
+
 ::yugawara::query_size_limits& compiler_options::query_size_limits() noexcept {
     return query_size_limits_;
 }

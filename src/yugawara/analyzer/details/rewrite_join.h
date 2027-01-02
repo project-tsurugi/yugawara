@@ -23,6 +23,10 @@ namespace yugawara::analyzer::details {
  *         only if the opposite input does not have such a range, and its best index is available to search by
  *         the equivalent condition of the join
  *      3. the opposite of the input which has the better index
+ *      If the join has a hint (see join_hint), this respects it before applying the order above:
+ *      - `shuffle_join` - this retains the join
+ *      - `index_join` - this only considers the indices of the right input, which the hint accepts and
+ *        whose search keys depend on the left input. If there are no such indices, this ignores the hint
  * @attention The graph must not contain the `filter` operators whose condition is just `TRUE`
  *      (see remove_redundant_conditions()), because this treats them as the regular `filter` operators,
  *      and then they prevent rewriting the joins which require their right input to be `scan` directly

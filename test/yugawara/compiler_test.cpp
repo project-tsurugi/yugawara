@@ -1,6 +1,7 @@
 #include <yugawara/compiler.h>
 
 #include <algorithm>
+#include <optional>
 
 #include <gtest/gtest.h>
 
@@ -24,6 +25,8 @@
 #include <takatori/relation/find.h>
 #include <takatori/relation/values.h>
 #include <takatori/relation/buffer.h>
+#include <takatori/relation/join_find.h>
+#include <takatori/relation/join_scan.h>
 #include <takatori/relation/intermediate/join.h>
 #include <takatori/relation/intermediate/aggregate.h>
 #include <takatori/relation/step/join.h>
@@ -3114,6 +3117,61 @@ TEST_F(compiler_test, search_key_restriction) {
         });
         EXPECT_EQ(found, !restricted);
     }
+}
+
+TEST_F(compiler_test, optimizer_hints) {
+    // SELECT T0.C0, T1.C0 FROM T0 INNER JOIN <hint> T1 ON T0.C0 = T1.C0
+    using hint_type = relation::intermediate::join_hint;
+    using hint_kind = relation::intermediate::join_hint_kind;
+    auto t1 = storages->add_table({
+            "T1",
+            {
+                    { "C0", t::int4() },
+            },
+    });
+    auto&& t1c0 = t1->columns()[0];
+    auto i1 = storages->add_index({ t1, "I1", });
+    storages->add_index({ t1, "X1", { t1c0 } });
+
+    auto is_index_join = [&](compiler_options const& opts, std::optional<hint_type> hint) {
+        relation::graph_type r;
+        auto cl0 = bindings.stream_variable("cl0");
+        auto cr0 = bindings.stream_variable("cr0");
+        auto&& inl = r.insert(relation::scan { bindings(*i0), { { bindings(t0c0), cl0 } } });
+        auto&& inr = r.insert(relation::scan { bindings(*i1), { { bindings(t1c0), cr0 } } });
+        auto&& join = r.insert(relation::intermediate::join {
+                relation::join_kind::inner,
+                compare(cl0, cr0),
+        });
+        join.hint() = std::move(hint);
+        auto&& out = r.insert(relation::emit { cl0, cr0 });
+        inl.output() >> join.left();
+        inr.output() >> join.right();
+        join.output() >> out.input();
+
+        auto result = compiler()(opts, std::move(r));
+        EXPECT_TRUE(result) << diagnostics(result);
+        auto&& c = downcast<statement::execute>(result.statement());
+        auto&& p = find(c.execution_plan(), out);
+        return std::any_of(p.operators().begin(), p.operators().end(), [](auto&& expr) {
+            return expr.kind() == relation::join_find::tag || expr.kind() == relation::join_scan::tag;
+        });
+    };
+
+    // without broadcast joins, which also use join_find
+    runtime_features.erase(runtime_feature::broadcast_exchange);
+    auto opts = options();
+    EXPECT_TRUE(is_index_join(opts, {}));
+    EXPECT_TRUE(is_index_join(opts, hint_type { hint_kind::index_join }));
+    EXPECT_FALSE(is_index_join(opts, hint_type { hint_kind::shuffle_join }));
+
+    opts.enable_optimizer_hints() = false;
+    EXPECT_TRUE(is_index_join(opts, hint_type { hint_kind::shuffle_join }));
+
+    // the hints do not enable the features
+    opts.enable_optimizer_hints() = true;
+    opts.runtime_features().erase(runtime_feature::index_join);
+    EXPECT_FALSE(is_index_join(opts, hint_type { hint_kind::index_join }));
 }
 
 } // namespace yugawara

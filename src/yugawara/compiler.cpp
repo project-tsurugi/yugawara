@@ -218,6 +218,7 @@ private:
         sub.options().max_partial_limit_count() = options_.max_partial_limit_count();
         sub.options().max_expression_growth() = options_.query_size_limits().max_expression_growth();
         sub.options().enable_filter_combining() = options_.enable_filter_combining();
+        sub.options().enable_optimizer_hints() = options_.enable_optimizer_hints();
         sub.options().location_options() = options_.location_options();
         sub(graph);
     }

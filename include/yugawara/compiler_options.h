@@ -61,6 +61,12 @@ public:
     static constexpr bool default_enable_write_read_isolation = true;
 
     /**
+     * @brief the default value for enabling optimizer hints.
+     * @see enable_optimizer_hints()
+     */
+    static constexpr bool default_enable_optimizer_hints = true;
+
+    /**
      * @brief the default value of the maximum row count of the partial limits.
      * @see max_partial_limit_count()
      */
@@ -211,6 +217,18 @@ public:
     [[nodiscard]] bool enable_write_read_isolation() const noexcept;
 
     /**
+     * @brief returns whether to respect the optimizer hints in the query.
+     * @details The hints never change the result of the query. The compiler may ignore individual hints
+     *      even if this is enabled, for example, if the features to achieve them are not in runtime_features().
+     * @return true if it is enabled
+     * @return false otherwise, and then the compiler ignores all optimizer hints
+     */
+    [[nodiscard]] bool& enable_optimizer_hints() noexcept;
+
+    /// @copydoc enable_optimizer_hints()
+    [[nodiscard]] bool enable_optimizer_hints() const noexcept;
+
+    /**
      * @brief returns the limits of the query size.
      * @return the limits
      */
@@ -266,6 +284,7 @@ private:
     bool enable_external_variable_inlining_ { default_enable_external_variable_inlining };
     bool enable_filter_combining_ { default_enable_filter_combining };
     bool enable_write_read_isolation_ { default_enable_write_read_isolation };
+    bool enable_optimizer_hints_ { default_enable_optimizer_hints };
     std::size_t max_partial_limit_count_ { default_max_partial_limit_count };
     ::yugawara::query_size_limits query_size_limits_ {};
     remote::location_options location_options_ {};

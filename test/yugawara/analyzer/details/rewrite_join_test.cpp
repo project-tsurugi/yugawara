@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include <takatori/plan/forward.h>
 
 #include <takatori/relation/graph.h>
 #include <takatori/relation/scan.h>
@@ -16,6 +19,8 @@
 #include <takatori/relation/emit.h>
 #include <takatori/relation/intermediate/join.h>
 #include <takatori/relation/intermediate/distinct.h>
+
+#include <takatori/util/clonable.h>
 
 #include <yugawara/binding/extract.h>
 #include <yugawara/binding/factory.h>
@@ -2819,6 +2824,159 @@ TEST_F(rewrite_join_test, indirect_rest_many_filters) {
     }
     // NOTE: just a loose limit, which is much less than the number of terms
     EXPECT_LE(depth_of(*result.condition(), scalar::binary_operator::conditional_and), 20);
+}
+
+class rewrite_join_hint_test : public rewrite_join_test {
+protected:
+    using join_hint = relation::intermediate::join_hint;
+    using join_hint_kind = relation::intermediate::join_hint_kind;
+
+    std::shared_ptr<storage::index> add_index(
+            std::shared_ptr<storage::table> const& table,
+            std::string_view name,
+            storage::column const& key,
+            storage::index_feature_set features = { storage::index_feature::find, storage::index_feature::scan }) {
+        return storages.add_index(storage::index { table, name, { key }, {}, features });
+    }
+
+    static constexpr storage::index_feature_set primary {
+            storage::index_feature::find,
+            storage::index_feature::scan,
+            storage::index_feature::unique,
+            storage::index_feature::primary,
+    };
+
+    // SELECT * FROM T0 <kind> JOIN T1 ON T0.C0 = T1.C0 AND T0.C1 = T1.C1 [AND T1.C2 = 1]
+    // and returns the source of join_{find,scan}, or empty if the join is not rewritten
+    std::optional<descriptor::relation> run(
+            std::optional<join_hint> hint,
+            relation::join_kind kind = relation::join_kind::inner,
+            bool constant_condition = false) {
+        relation::graph_type r;
+        auto cl0 = bindings.stream_variable("cl0");
+        auto cl1 = bindings.stream_variable("cl1");
+        auto cr0 = bindings.stream_variable("cr0");
+        auto cr1 = bindings.stream_variable("cr1");
+        auto cr2 = bindings.stream_variable("cr2");
+        auto&& inl = r.insert(relation::scan {
+                bindings(*i0),
+                {
+                        { bindings(t0c0), cl0 },
+                        { bindings(t0c1), cl1 },
+                },
+        });
+        auto&& inr = r.insert(relation::scan {
+                bindings(*i1),
+                {
+                        { bindings(t1c0), cr0 },
+                        { bindings(t1c1), cr1 },
+                        { bindings(t1c2), cr2 },
+                },
+        });
+        std::unique_ptr<scalar::expression> condition = ::takatori::util::clone_unique(land(compare(cl0, cr0), compare(cl1, cr1)));
+        if (constant_condition) {
+            condition = ::takatori::util::clone_unique(land(std::move(*condition), compare(varref(cr2), constant(1))));
+        }
+        auto&& join = r.insert(relation::intermediate::join { kind, std::move(condition) });
+        join.hint() = std::move(hint);
+        bool right_only = kind == relation::join_kind::semi || kind == relation::join_kind::anti;
+        auto&& out = right_only
+                ? r.insert(relation::emit { cl0 })
+                : r.insert(relation::emit { cl0, cr0 });
+        inl.output() >> join.left();
+        inr.output() >> join.right();
+        join.output() >> out.input();
+
+        apply(r);
+
+        auto&& result = out.input().opposite()->owner();
+        if (result.kind() == relation::join_find::tag) {
+            return downcast<relation::join_find>(result).source();
+        }
+        if (result.kind() == relation::join_scan::tag) {
+            return downcast<relation::join_scan>(result).source();
+        }
+        return {};
+    }
+};
+
+TEST_F(rewrite_join_hint_test, shuffle_join) {
+    auto x = add_index(t1, "x", t1c0);
+    EXPECT_EQ(run({}), bindings(*x));
+    EXPECT_FALSE(run(join_hint { join_hint_kind::shuffle_join }));
+}
+
+TEST_F(rewrite_join_hint_test, index_join_right) {
+    auto l = add_index(t0, "l", t0c0, primary);
+    auto x = add_index(t1, "x", t1c0);
+    // the left index is better, but the hint requires the right one
+    EXPECT_EQ(run({}), bindings(*l));
+    EXPECT_EQ(run(join_hint { join_hint_kind::index_join }), bindings(*x));
+}
+
+TEST_F(rewrite_join_hint_test, index_join_primary) {
+    auto p = add_index(t1, "p", t1c0, {
+            storage::index_feature::find,
+            storage::index_feature::scan,
+            storage::index_feature::primary,
+    });
+    auto x = add_index(t1, "x", t1c1, {
+            storage::index_feature::find,
+            storage::index_feature::scan,
+            storage::index_feature::unique,
+    });
+    // the secondary index is better, but the hint requires the primary one
+    EXPECT_EQ(run({}), bindings(*x));
+    EXPECT_EQ(run(join_hint { join_hint_kind::index_join, join_hint::primary_index_t {} }), bindings(*p));
+}
+
+TEST_F(rewrite_join_hint_test, index_join_primary_unavailable) {
+    auto p = add_index(t1, "p", t1c2, primary);
+    auto x = add_index(t1, "x", t1c1);
+    // the primary index has no terms
+    EXPECT_EQ(run(join_hint { join_hint_kind::index_join, join_hint::primary_index_t {} }), run({}));
+}
+
+TEST_F(rewrite_join_hint_test, index_join_name) {
+    auto p = add_index(t1, "p", t1c0, primary);
+    auto x = add_index(t1, "x", t1c1);
+    EXPECT_EQ(run({}), bindings(*p));
+    EXPECT_EQ(run(join_hint { join_hint_kind::index_join, bindings(*p) }), bindings(*p));
+    EXPECT_EQ(run(join_hint { join_hint_kind::index_join, bindings(*x) }), bindings(*x));
+}
+
+TEST_F(rewrite_join_hint_test, index_join_name_opposite) {
+    auto l = add_index(t0, "l", t0c0);
+    auto x = add_index(t1, "x", t1c0, primary);
+    // the index is not for the right table
+    EXPECT_EQ(run(join_hint { join_hint_kind::index_join, bindings(*l) }), run({}));
+}
+
+TEST_F(rewrite_join_hint_test, index_join_not_index) {
+    auto x = add_index(t1, "x", t1c0);
+    ::takatori::plan::forward exchange {};
+    EXPECT_EQ(run(join_hint { join_hint_kind::index_join, bindings(exchange) }), run({}));
+}
+
+TEST_F(rewrite_join_hint_test, index_join_constant) {
+    auto p = add_index(t1, "p", t1c2, primary);
+    auto x = add_index(t1, "x", t1c1);
+    // the index "p" always reads the same row for each left row
+    EXPECT_EQ(run(join_hint { join_hint_kind::index_join }, relation::join_kind::inner, true), bindings(*x));
+}
+
+TEST_F(rewrite_join_hint_test, index_join_kind) {
+    auto l = add_index(t0, "l", t0c0, primary);
+    auto x = add_index(t1, "x", t1c0);
+    join_hint hint { join_hint_kind::index_join };
+    EXPECT_EQ(run(hint, relation::join_kind::left_outer), bindings(*x));
+    EXPECT_EQ(run(hint, relation::join_kind::semi), bindings(*x));
+    EXPECT_EQ(run(hint, relation::join_kind::anti), bindings(*x));
+    EXPECT_EQ(run(hint, relation::join_kind::full_outer), run({}, relation::join_kind::full_outer));
+}
+
+TEST_F(rewrite_join_hint_test, index_join_no_index) {
+    EXPECT_FALSE(run(join_hint { join_hint_kind::index_join }));
 }
 
 } // namespace yugawara::analyzer::details

@@ -123,6 +123,17 @@ public:
     [[nodiscard]] bool enable_filter_combining() const noexcept;
 
     /**
+     * @brief returns whether to respect the optimizer hints in the query.
+     * @return true if it is enabled
+     * @return false otherwise
+     * @see compiler_options::enable_optimizer_hints()
+     */
+    [[nodiscard]] bool& enable_optimizer_hints() noexcept;
+
+    /// @copydoc enable_optimizer_hints()
+    [[nodiscard]] bool enable_optimizer_hints() const noexcept;
+
+    /**
      * @brief returns the options about the execution locations.
      * @details If the symbol location query is present in it, the optimizer moves each term of `filter` conditions
      *      across fences (extension::relation::fence), only if a `filter` operator with the term can be executed
@@ -146,6 +157,7 @@ private:
     std::size_t max_partial_limit_count_ {};
     std::optional<std::size_t> max_expression_growth_ {};
     bool enable_filter_combining_ {};
+    bool enable_optimizer_hints_ {};
     remote::location_options location_options_ {};
 };
 

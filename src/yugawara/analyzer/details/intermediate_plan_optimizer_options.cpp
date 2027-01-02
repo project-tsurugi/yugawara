@@ -83,6 +83,14 @@ bool intermediate_plan_optimizer_options::enable_filter_combining() const noexce
     return enable_filter_combining_;
 }
 
+bool& intermediate_plan_optimizer_options::enable_optimizer_hints() noexcept {
+    return enable_optimizer_hints_;
+}
+
+bool intermediate_plan_optimizer_options::enable_optimizer_hints() const noexcept {
+    return enable_optimizer_hints_;
+}
+
 remote::location_options& intermediate_plan_optimizer_options::location_options() noexcept {
     return location_options_;
 }

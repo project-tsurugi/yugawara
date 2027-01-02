@@ -534,6 +534,57 @@ TEST_F(collect_join_keys_test, full_outer) {
     EXPECT_EQ(join.condition(), compare(cl1, cr1, cmp::less_equal));
 }
 
+TEST_F(collect_join_keys_test, shuffle_join_hint) {
+    relation::graph_type r;
+    auto cl0 = bindings.stream_variable("cl0");
+    auto cl1 = bindings.stream_variable("cl0");
+    auto&& inl = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { bindings(t0c0), cl0 },
+                    { bindings(t0c1), cl1 },
+            },
+    });
+    auto cr0 = bindings.stream_variable("cr0");
+    auto cr1 = bindings.stream_variable("cr0");
+    auto&& inr = r.insert(relation::scan {
+            bindings(*i1),
+            {
+                    { bindings(t1c0), cr0 },
+                    { bindings(t1c0), cr1 },
+            },
+    });
+    auto&& join = r.insert(relation::intermediate::join {
+            relation::join_kind::inner,
+            land(
+                    compare(cl0, cr0),
+                    compare(cl1, cr1, cmp::less_equal)),
+    });
+
+    join.hint() = relation::intermediate::join_hint { relation::intermediate::join_hint_kind::shuffle_join };
+
+    auto&& out = r.insert(relation::emit { cl0, cr0 });
+    inl.output() >> join.left();
+    inr.output() >> join.right();
+    join.output() >> out.input();
+
+    apply(r);
+    EXPECT_GT(inl.output(), join.left());
+    EXPECT_GT(inr.output(), join.right());
+
+    EXPECT_EQ(join.lower().kind(), endpoint_kind::prefixed_inclusive);
+    ASSERT_EQ(join.lower().keys().size(), 1);
+    EXPECT_EQ(join.lower().keys()[0].variable(), cr0);
+    EXPECT_EQ(join.lower().keys()[0].value(), varref(cl0));
+
+    EXPECT_EQ(join.upper().kind(), endpoint_kind::prefixed_inclusive);
+    ASSERT_EQ(join.upper().keys().size(), 1);
+    EXPECT_EQ(join.upper().keys()[0].variable(), join.lower().keys()[0].variable());
+    EXPECT_EQ(join.upper().keys()[0].value(), join.lower().keys()[0].value());
+
+    EXPECT_EQ(join.condition(), compare(cl1, cr1, cmp::less_equal));
+}
+
 TEST_F(collect_join_keys_test, left_outer) {
     relation::graph_type r;
     auto cl0 = bindings.stream_variable("cl0");

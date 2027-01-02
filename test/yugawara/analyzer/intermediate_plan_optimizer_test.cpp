@@ -1414,4 +1414,42 @@ TEST_F(intermediate_plan_optimizer_test, fence) {
     EXPECT_TRUE(saw_limit);
 }
 
+TEST_F(intermediate_plan_optimizer_test, enable_optimizer_hints) {
+    storages->add_index(storage::index { t1, "x1", { t1c0 } });
+    for (bool enabled : { false, true }) {
+        relation::graph_type r;
+        auto cl0 = bindings.stream_variable("cl0");
+        auto&& in_left = r.insert(relation::scan {
+                bindings(*i0),
+                {
+                        { bindings(t0c0), cl0 },
+                },
+        });
+        auto cr0 = bindings.stream_variable("cr0");
+        auto&& in_right = r.insert(relation::scan {
+                bindings(*i1),
+                {
+                        { bindings(t1c0), cr0 },
+                },
+        });
+        auto&& join = r.insert(relation::intermediate::join {
+                relation::join_kind::inner,
+                compare(cl0, cr0),
+        });
+        join.hint() = relation::intermediate::join_hint { relation::intermediate::join_hint_kind::shuffle_join };
+        auto&& out = r.insert(relation::emit { cl0, cr0 });
+        in_left.output() >> join.left();
+        in_right.output() >> join.right();
+        join.output() >> out.input();
+
+        auto opts = options();
+        opts.enable_optimizer_hints() = enabled;
+        intermediate_plan_optimizer optimizer { opts };
+        optimizer(r);
+
+        auto kind = out.input().opposite()->owner().kind();
+        EXPECT_EQ(kind, enabled ? relation::intermediate::join::tag : relation::join_find::tag);
+    }
+}
+
 } // namespace yugawara::analyzer

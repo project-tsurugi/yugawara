@@ -7,6 +7,8 @@
 #include <utility>
 #include <vector>
 
+#include <cstdlib>
+
 #include <takatori/scalar/binary_operator.h>
 
 #include <takatori/relation/scan.h>
@@ -21,6 +23,7 @@
 #include <takatori/util/optional_ptr.h>
 
 #include <yugawara/analyzer/balanced_binary.h>
+#include <yugawara/binding/extract.h>
 #include <yugawara/binding/factory.h>
 #include <yugawara/storage/provider.h>
 
@@ -39,6 +42,8 @@ namespace relation = ::takatori::relation;
 
 using ::takatori::relation::join_kind;
 using ::takatori::relation::join_kind_set;
+using ::takatori::relation::intermediate::join_hint;
+using ::takatori::relation::intermediate::join_hint_kind;
 using ::takatori::util::ownership_reference;
 using ::takatori::util::optional_ptr;
 using ::takatori::util::sequence_view;
@@ -148,6 +153,16 @@ private:
     relation::graph_type work_graph_ {};
 
     void process(relation::intermediate::join& expr) {
+        if (auto&& hint = expr.hint()) {
+            if (hint->kind() != join_hint_kind::index_join) {
+                // NOTE: this only rewrites joins into index joins
+                return;
+            }
+            if (process_hinted(expr, *hint)) {
+                return;
+            }
+            // NOTE: we cannot respect the hint, so that we choose the join method as if it is not specified
+        }
         // NOTE: the collectors and the candidate are only valid while processing the current join
         scan_key_collector right_collector { type_checker() };
         scan_key_collector left_collector { type_checker() };
@@ -162,9 +177,43 @@ private:
         // We test it after choosing the best one, to avoid falling back to the index of the other input,
         // because we cannot be sure that the best input is small enough to read it first
         if (selected && depends_on_opposite(selected->access.terms)) {
-            auto condition = apply_result(expr, *selected);
-            merge_filters(std::move(condition), selected->filters);
+            rewrite(expr, *selected);
         }
+    }
+
+    /**
+     * @brief rewrites the join to search an index of the right input, which the hint accepts.
+     * @param expr the target join
+     * @param hint the hint to use an index of the right input
+     * @return true if the join was rewritten
+     * @return false if there are no available indices, and then this does not change the join
+     */
+    bool process_hinted(relation::intermediate::join& expr, join_hint const& hint) {
+        scan_key_collector collector { type_checker() };
+        auto right = estimate_right(expr, collector, hint);
+        if (!right.best) {
+            return false;
+        }
+        rewrite(expr, *right.best);
+        return true;
+    }
+
+    /**
+     * @brief returns whether the hint accepts the index of the right input.
+     * @param hint the hint to use an index
+     * @param index the index of the right input
+     */
+    static bool accepts(join_hint const& hint, storage::index const& index) {
+        using kind = join_hint::index_kind_type;
+        switch (hint.index_kind()) {
+            case kind::any: return true;
+            case kind::primary: return index.features().contains(storage::index_feature::primary);
+            case kind::specified: {
+                auto specified = binding::extract_if<storage::index>(*hint.index());
+                return specified && specified.get() == std::addressof(index);
+            }
+        }
+        std::abort();
     }
 
     /**
@@ -241,7 +290,8 @@ private:
 
     [[nodiscard]] input_estimation estimate_right(
             relation::intermediate::join& expr,
-            scan_key_collector& collector) {
+            scan_key_collector& collector,
+            optional_ptr<join_hint const> hint = {}) {
         // the join kinds that join_find and join_scan can represent with the right input as the index side
         static constexpr join_kind_set allow {
                 join_kind::inner,
@@ -257,7 +307,7 @@ private:
         // so that merging them into the join condition never changes the result for the join kinds above.
         // Note that, this is not true for NAAJ (Null-Aware Anti-Join), whose result depends on whether
         // the input has nulls, so that it must not be added into the join kinds above without care.
-        return estimate_input(expr, join_side::right, collector);
+        return estimate_input(expr, join_side::right, collector, hint);
     }
 
     /**
@@ -265,12 +315,14 @@ private:
      * @param expr the target join
      * @param side the join input to estimate
      * @param collector the collector for the join input
+     * @param hint the hint to restrict the indices, or empty to estimate all indices
      * @return the estimation result of the join input
      */
     [[nodiscard]] input_estimation estimate_input(
             relation::intermediate::join& expr,
             join_side side,
-            scan_key_collector& collector) {
+            scan_key_collector& collector,
+            optional_ptr<join_hint const> hint = {}) {
         std::vector<relation::filter*> filters {};
         auto scan = find_scan(input(expr, side), filters);
         if (!scan || !collector(*scan, scan_key_collector::scope::join)) {
@@ -297,6 +349,11 @@ private:
         for (auto&& entry : indices) {
             auto current = estimate_candidate(*scan, *entry, collector, side, filters);
             if (!current) {
+                continue;
+            }
+            // NOTE: the hint never accepts the candidates which read the same rows for every row of the opposite input,
+            // so that we reject them before choosing the best one, unlike the case without hints (see process())
+            if (hint && (!accepts(*hint, *entry) || !depends_on_opposite(current->access.terms))) {
                 continue;
             }
             result.leading_access = std::max(result.leading_access, estimate_leading_access(*current, own_collector));
@@ -462,6 +519,16 @@ private:
         }
         return compare_index_candidates(current.access, current_scale, saved->access, saved_scale, parameters_)
                 == candidate_comparison::better;
+    }
+
+    /**
+     * @brief rewrites the join into the index join which searches the index of the candidate.
+     * @param expr the target join
+     * @param target the candidate of the join input to search
+     */
+    void rewrite(relation::intermediate::join& expr, candidate& target) {
+        auto condition = apply_result(expr, target);
+        merge_filters(std::move(condition), target.filters);
     }
 
     expression_ref apply_result(relation::intermediate::join& expr, candidate& saved) {
