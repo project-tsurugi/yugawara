@@ -16,6 +16,9 @@ namespace yugawara::analyzer::details {
  *      the terms of the join condition which only refer the right columns into the right input,
  *      and keeps the other terms in the join condition.
  *
+ *      This moves the terms over a `buffer` only if they reach it through its primary output,
+ *      and `buffer::stop_with_primary()` is enabled. Otherwise, this places them just after the `buffer`.
+ *
  *      This never moves the terms across fences (extension::relation::fence), unless the locations of elements
  *      are given. If they are given, this moves each term into the upstream of a fence only if a `filter` operator
  *      with the term can be executed in the upstream location of the fence:

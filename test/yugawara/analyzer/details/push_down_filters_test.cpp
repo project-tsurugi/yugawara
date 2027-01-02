@@ -2476,6 +2476,183 @@ TEST_F(push_down_filters_test, buffer) {
     EXPECT_EQ(rf.condition(), boolean(true));
 }
 
+TEST_F(push_down_filters_test, buffer_stop_with_primary) {
+    /*
+     *                                        /-[primary] filter(c0=0):rf - ...
+     * scan:r0 - buffer[stop_with_primary]:r1
+     *                                        \- ...
+     * =>
+     * scan:r0 - filter(c0=0) - buffer[stop_with_primary]:r1 - ...
+     */
+    relation::graph_type r;
+    auto c0 = bindings.stream_variable("c0");
+    auto&& r0 = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, c0 },
+            },
+    });
+    auto&& r1 = r.insert(relation::buffer { 2, true });
+    auto&& rf = r.insert(relation::filter {
+            compare(varref(c0), constant(0)),
+    });
+    r0.output() >> r1.input();
+    r1.primary_output() >> rf.input();
+
+    connect(rf.output());
+    auto&& o1 = connect(r1.secondary_outputs()[0]);
+    apply(r);
+
+    ASSERT_EQ(r.size(), 6);
+    auto&& f0 = next<relation::filter>(r0.output());
+    EXPECT_GT(f0.output(), r1.input());
+    EXPECT_GT(r1.primary_output(), rf.input());
+    EXPECT_GT(r1.secondary_outputs()[0], o1);
+
+    EXPECT_EQ(f0.condition(), compare(varref(c0), constant(0)));
+    EXPECT_EQ(rf.condition(), boolean(true));
+}
+
+TEST_F(push_down_filters_test, buffer_stop_with_primary_from_secondary) {
+    /*
+     *                                        /-[primary] ...
+     * scan:r0 - buffer[stop_with_primary]:r1
+     *                                        \- filter(c0=0):rf - ...
+     * =>
+     * the term never goes over the buffer, because the primary output requires all rows
+     */
+    relation::graph_type r;
+    auto c0 = bindings.stream_variable("c0");
+    auto&& r0 = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, c0 },
+            },
+    });
+    auto&& r1 = r.insert(relation::buffer { 2, true });
+    auto&& rf = r.insert(relation::filter {
+            compare(varref(c0), constant(0)),
+    });
+    r0.output() >> r1.input();
+    r1.secondary_outputs()[0] >> rf.input();
+
+    connect(r1.primary_output());
+    connect(rf.output());
+    apply(r);
+
+    ASSERT_EQ(r.size(), 6);
+    EXPECT_GT(r0.output(), r1.input());
+    auto&& f0 = next<relation::filter>(r1.secondary_outputs()[0]);
+    EXPECT_GT(f0.output(), rf.input());
+
+    EXPECT_EQ(f0.condition(), compare(varref(c0), constant(0)));
+    EXPECT_EQ(rf.condition(), boolean(true));
+}
+
+TEST_F(push_down_filters_test, buffer_stop_with_primary_semi_join) {
+    /*
+     * scan:r0 - project(c1=c0):r1 - buffer[stop_with_primary]:r2 -+- [left] join_relation[semi](c0=d0):rj - filter(c0=0, c1=1):rf - ...
+     *                                                              \- [right] escape(c0->d0):r3 -/
+     * =>
+     * scan:r0 - filter(c0=0) - project:r1 - filter(c1=1) - buffer[stop_with_primary]:r2 - ...
+     */
+    relation::graph_type r;
+    auto c0 = bindings.stream_variable("c0");
+    auto c1 = bindings.stream_variable("c1");
+    auto d0 = bindings.stream_variable("d0");
+    auto&& r0 = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, c0 },
+            },
+    });
+    auto&& r1 = r.insert(relation::project {
+            relation::project::column {
+                    varref(c0),
+                    c1,
+            },
+    });
+    auto&& r2 = r.insert(relation::buffer { 2, true });
+    auto&& r3 = r.insert(relation::intermediate::escape {
+            {
+                    { c0, d0 },
+            },
+    });
+    auto&& rj = r.insert(relation::intermediate::join {
+            relation::join_kind::semi,
+            compare(varref(c0), varref(d0)),
+    });
+    auto&& rf = r.insert(relation::filter {
+            land(
+                    compare(varref(c0), constant(0)),
+                    compare(varref(c1), constant(1))),
+    });
+    r0.output() >> r1.input();
+    r1.output() >> r2.input();
+    r2.primary_output() >> rj.left();
+    r2.secondary_outputs()[0] >> r3.input();
+    r3.output() >> rj.right();
+    rj.output() >> rf.input();
+
+    connect(rf.output());
+    apply(r);
+
+    auto&& f0 = next<relation::filter>(r0.output());
+    EXPECT_GT(f0.output(), r1.input());
+    auto&& f1 = next<relation::filter>(r1.output());
+    EXPECT_GT(f1.output(), r2.input());
+    EXPECT_GT(r2.primary_output(), rj.left());
+
+    EXPECT_EQ(f0.condition(), compare(varref(c0), constant(0)));
+    EXPECT_EQ(f1.condition(), compare(varref(c1), constant(1)));
+    EXPECT_EQ(rj.condition(), compare(varref(c0), varref(d0)));
+    // no filters on the secondary output
+    EXPECT_GT(r2.secondary_outputs()[0], r3.input());
+}
+
+TEST_F(push_down_filters_test, buffer_stop_with_primary_upstream) {
+    /*
+     * scan:r0 -\
+     *           join_relation[inner]:rj - filter(c0=d0):rf - buffer[stop_with_primary]:r1 - ...
+     * scan:rs -/
+     * =>
+     * the upstream of the buffer is also processed, even if there are no filters in its downstream
+     */
+    relation::graph_type r;
+    auto c0 = bindings.stream_variable("c0");
+    auto d0 = bindings.stream_variable("d0");
+    auto&& r0 = r.insert(relation::scan {
+            bindings(*i0),
+            {
+                    { t0c0, c0 },
+            },
+    });
+    auto&& rs = r.insert(relation::scan {
+            bindings(*i1),
+            {
+                    { t1c0, d0 },
+            },
+    });
+    auto&& rj = r.insert(relation::intermediate::join {
+            relation::join_kind::inner,
+    });
+    auto&& rf = r.insert(relation::filter {
+            compare(varref(c0), varref(d0)),
+    });
+    auto&& r1 = r.insert(relation::buffer { 2, true });
+    r0.output() >> rj.left();
+    rs.output() >> rj.right();
+    rj.output() >> rf.input();
+    rf.output() >> r1.input();
+
+    connect(r1.primary_output());
+    connect(r1.secondary_outputs()[0]);
+    apply(r);
+
+    EXPECT_EQ(rj.condition(), compare(varref(c0), varref(d0)));
+    EXPECT_EQ(rf.condition(), boolean(true));
+}
+
 TEST_F(push_down_filters_test, identify_flush) {
     /*
      * scan:r0 - identify:r1 - filter:rf - ...

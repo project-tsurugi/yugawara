@@ -10,6 +10,7 @@
 
 #include <tsl/hopscotch_set.h>
 
+#include <takatori/relation/buffer.h>
 #include <takatori/relation/expression_kind.h>
 #include <takatori/scalar/binary_operator.h>
 #include <takatori/scalar/walk.h>
@@ -481,11 +482,9 @@ public:
         forward(expr.input(), {});
     }
 
-    void operator()(relation::buffer& expr, term_list const&) {
-        throw_exception(std::domain_error(string_builder {}
-                << "unsupported operator: "
-                << expr
-                << string_builder::to_string));
+    void operator()(relation::buffer& expr, term_list incoming) {
+        // NOTE: forward() brings the terms here only if all outputs can omit the rows not satisfying them
+        forward(expr.input(), std::move(incoming));
     }
 
     void operator()(relation::intermediate::extension& expr, term_list incoming) {
@@ -596,13 +595,20 @@ private:
         }
         auto&& next = input.opposite()->owner();
 
-        // NOTE: always place all terms before buffer operators, and never process them
         if (next.kind() == relation::buffer::tag) {
-            place_downstream(*input.opposite(), std::move(terms));
-            return;
+            auto&& buffer = unsafe_downcast<relation::buffer>(next);
+            // NOTE: if stop_with_primary() is enabled, the secondary outputs need only the rows
+            // which the downstream of the primary output requires
+            if (!buffer.stop_with_primary()
+                    || input.opposite().get() != std::addressof(buffer.primary_output())) {
+                // NOTE: the other outputs may require the rows not satisfying the terms,
+                // so this always places all terms just after the buffer, and never processes its upstream
+                place_downstream(*input.opposite(), std::move(terms));
+                return;
+            }
         }
 
-        // reschedule with the upstream operator
+        // reschedule with the upstream operator, even if there are no terms, to process its upstream
         schedule(next, std::move(terms));
     }
 
